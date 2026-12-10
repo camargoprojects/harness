@@ -1,0 +1,11 @@
+# Plan without executing: the deliverable is plan.md in the run's artifacts.
+id: plan-only
+version: 1
+start: intake
+gates:
+  intake: { kind: deterministic, setup: false }
+  plan: { kind: llm, agent: planner }
+  deliver: { kind: deterministic, strategy: plan_doc }
+transitions:
+  intake: { ok: plan }
+  plan: { ok: deliver }

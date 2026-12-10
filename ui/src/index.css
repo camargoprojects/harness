@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+/* The panel has one light theme; without this, React Flow follows the OS dark mode. */
+html {
+  color-scheme: light;
+}

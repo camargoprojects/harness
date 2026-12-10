@@ -1,0 +1,21 @@
+{
+  "run_id": "0042",
+  "iteration": 1,
+  "reviewer": { "model": "claude-sonnet-5-5", "rubric": "node@0.1.0" },
+  "criteria_coverage": [
+    { "id": "AC-1", "status": "covered", "evidence": "test/health.test.ts:12-30" },
+    { "id": "AC-2", "status": "not_covered", "evidence": null }
+  ],
+  "findings": [
+    {
+      "id": "F-1",
+      "severity": "blocker",
+      "rubric_id": "R-03",
+      "file": "src/routes/health.ts",
+      "lines": [10, 14],
+      "quote": "return { status: 'ok' }",
+      "problem": "Status ignores the database check required by AC-2.",
+      "suggested_fix": "Call db.ping() and respond 503 on failure."
+    }
+  ]
+}

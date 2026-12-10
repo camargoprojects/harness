@@ -1,0 +1,13 @@
+id: node-api-health
+fixture: node-api
+intent: feature
+prompt: >
+  Add a GET /health endpoint. It must check the database with db.ping():
+  respond 200 with { status: 'ok' } when the database answers, and 503 with
+  { status: 'down' } when db.ping() fails. Add tests for both cases.
+acceptance:
+  - GET /health returns 200 with { status 'ok' } when db.ping() resolves
+  - GET /health returns 503 with { status 'down' } when db.ping() rejects
+  - Both cases are covered by tests
+grader:
+  hidden_tests: [health.test.ts]

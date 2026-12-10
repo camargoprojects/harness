@@ -1,0 +1,22 @@
+id: feature
+version: 1
+start: intake
+gates:
+  intake: { kind: deterministic }
+  plan: { kind: llm, agent: planner, approval_modes: [full] }
+  execute: { kind: llm, agent: executor }
+  verify: { kind: deterministic }
+  review: { kind: llm, agent: reviewer }
+  fix: { kind: llm, agent: executor }
+  deliver: { kind: deterministic }
+  retro: { kind: llm, agent: retro }
+transitions:
+  intake: { ok: plan }
+  plan: { ok: execute }
+  execute: { ok: verify }
+  verify: { pass: review, fail: fix }
+  review: { pass: deliver, fail: fix }
+  fix: { ok: verify }
+  deliver: { ok: retro }
+limits:
+  max_fix_iterations: 2

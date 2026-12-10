@@ -1,0 +1,236 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createRun, type Env } from '../src/cli/commands.js';
+import { ConfigSchema } from '../src/config/config.js';
+import type { PlanOutput, Run } from '../src/config/schemas.js';
+import { RunStore } from '../src/maestro/run-store.js';
+import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
+import { createApp } from '../src/server/app.js';
+import { costSummary } from '../src/server/costs.js';
+import { makeRepo } from './helpers/git-repo.js';
+
+const realRoot = fileURLToPath(new URL('..', import.meta.url));
+const PORT = 4317;
+const TOKEN = 'a'.repeat(32);
+const HOST = `127.0.0.1:${PORT}`;
+
+const plan: PlanOutput = {
+  summary: 'Document the app.',
+  acceptance_criteria: [{ id: 'AC-1', text: 'README explains the app' }],
+  subtasks: [
+    {
+      id: 'S1',
+      goal: 'Write the README',
+      files_to_change: ['README.md'],
+      context_files: ['package.json'],
+      steps: ['Write it'],
+      acceptance: ['README exists'],
+      verify_cmd: 'test -f README.md',
+      do_not_touch: [],
+    },
+  ],
+  risks: [],
+};
+
+// Answers every session as the planner would; enough for plan-only runs.
+async function fakeClaude(options: RunnerOptions): Promise<RunnerResult> {
+  options.onMessage?.({
+    type: 'system',
+    subtype: 'init',
+    session_id: 's1',
+    tools: [...(options.tools ?? []), 'StructuredOutput'],
+    mcp_servers: [],
+    plugins: [{ name: 'orchestrator-core' }, { name: 'flavor-node' }],
+    skills: [],
+  });
+  return {
+    ok: true,
+    subtype: 'success',
+    sessionId: 's1',
+    costUsd: 0.01,
+    numTurns: 1,
+    durationMs: 1,
+    text: '',
+    structuredOutput: options.appendSystemPrompt?.startsWith('You are the request classifier') ? { mode: 'quick', reason: 'small' } : plan,
+    errors: [],
+    exitCode: 0,
+    timedOut: false,
+    aborted: false,
+  };
+}
+
+describe('panel server', () => {
+  let home: string;
+  let repo: string;
+  let uiDir: string;
+  let env: Env;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'orc-server-'));
+    repo = makeRepo({ 'package.json': '{}', 'README.md': '# app\n' });
+    uiDir = mkdtempSync(join(tmpdir(), 'orc-ui-'));
+    mkdirSync(join(uiDir, 'assets'));
+    writeFileSync(join(uiDir, 'index.html'), '<html><head><title>x</title></head><body></body></html>');
+    writeFileSync(join(uiDir, 'assets', 'app.js'), 'console.log(1)');
+    env = {
+      home,
+      harnessRoot: realRoot,
+      config: ConfigSchema.parse({ notifications: false }),
+      store: new RunStore(join(home, 'runs')),
+      claude: fakeClaude,
+      print: () => {},
+      now: () => new Date('2026-12-10T12:00:00Z'),
+    };
+  });
+  afterEach(() => {
+    for (const dir of [home, repo, uiDir]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const appWith = (extra: Partial<Parameters<typeof createApp>[0]> = {}) => createApp({ env, port: PORT, token: TOKEN, uiDir, pollMs: 10, ...extra });
+  const call = (app: ReturnType<typeof createApp>, path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
+    app.request(`http://${HOST}${path}`, { ...init, headers: { host: HOST, 'x-orc-token': TOKEN, ...init.headers } });
+  const post = (app: ReturnType<typeof createApp>, path: string, body: unknown) =>
+    call(app, path, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', origin: `http://${HOST}` } });
+
+  async function until(check: () => boolean): Promise<void> {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(check()).toBe(true);
+  }
+
+  it('accepts only its own host and origin, and requires the session token', async () => {
+    const app = appWith();
+    expect((await call(app, '/api/runs', { headers: { host: 'evil.example:4317' } })).status).toBe(403);
+    expect((await call(app, '/api/runs', { headers: { origin: 'http://evil.example' } })).status).toBe(403);
+    expect((await call(app, '/api/runs', { headers: { 'x-orc-token': 'wrong' } })).status).toBe(401);
+    expect((await call(app, `/api/runs?token=${TOKEN}`, { headers: { 'x-orc-token': '' } })).status).toBe(200);
+    expect((await call(app, '/api/runs')).status).toBe(200);
+  });
+
+  it('serves the panel with the token, and assets by plain file name only', async () => {
+    const app = appWith();
+    const html = await (await call(app, '/runs/0001')).text();
+    expect(html).toContain(`<meta name="orc-token" content="${TOKEN}"></head>`);
+    expect(await (await call(app, '/assets/app.js')).text()).toBe('console.log(1)');
+    expect((await call(app, '/assets/..%2Findex.html')).status).toBe(404);
+  });
+
+  it('lists runs with their prompt, shows one run and reads only its own artifacts', async () => {
+    const run = createRun(env, { prompt: 'Document the app', repo, pipeline: 'plan-only' });
+    const app = appWith();
+    const list = (await (await call(app, '/api/runs')).json()) as (Run & { prompt: string })[];
+    expect(list.map((r) => [r.run_id, r.prompt])).toEqual([[run.run_id, 'Document the app']]);
+
+    const detail = (await (await call(app, `/api/runs/${run.run_id}`)).json()) as { artifacts: string[] };
+    expect(detail.artifacts).toEqual(['request.json']);
+    expect(((await (await call(app, `/api/runs/${run.run_id}/artifacts/request.json`)).json()) as { prompt: string }).prompt).toBe('Document the app');
+    for (const name of ['..%2Frun.json', '.env', 'missing.json']) {
+      expect((await call(app, `/api/runs/${run.run_id}/artifacts/${name}`)).status).toBe(404);
+    }
+    expect((await call(app, '/api/runs/..')).status).toBe(404);
+  });
+
+  it('streams events from a sequence number and keeps following the log', async () => {
+    const run = createRun(env, { prompt: 'x', repo, pipeline: 'plan-only' });
+    env.store.appendEvent(run.run_id, 'gate.started', {}, 'intake');
+    env.store.appendEvent(run.run_id, 'gate.completed', {}, 'intake');
+    const app = appWith();
+    const response = await call(app, `/api/runs/${run.run_id}/events`, { headers: { 'last-event-id': '1' } });
+    const reader = response.body!.getReader();
+    let text = '';
+    const read = async (needle: string) => {
+      while (!text.includes(needle)) text += new TextDecoder().decode((await reader.read()).value);
+    };
+    await read('event: gate.completed');
+    expect(text).not.toContain('id: 1\n');
+    env.store.appendEvent(run.run_id, 'gate.started', {}, 'plan');
+    await read('id: 3');
+    await reader.cancel();
+  });
+
+  it('starts a run from the panel and drives it in the background', async () => {
+    const app = appWith();
+    expect((await post(app, '/api/runs', { repo })).status).toBe(400);
+    const response = await post(app, '/api/runs', { prompt: 'Document the app', repo, pipeline: 'plan-only' });
+    expect(response.status).toBe(202);
+    const { run_id } = (await response.json()) as Run;
+    await until(() => env.store.load(run_id).status === 'succeeded');
+    expect(env.store.listArtifacts(run_id)).toContain('plan.md');
+  });
+
+  it('refuses a second run on a busy repository and aborts the active one through its signal', async () => {
+    let signal: AbortSignal | undefined;
+    const app = appWith({
+      driveFn: (_env, runId, s) =>
+        new Promise<Run>((resolve) => {
+          signal = s;
+          s?.addEventListener('abort', () => resolve(env.store.load(runId)));
+        }),
+    });
+    const first = (await (await post(app, '/api/runs', { prompt: 'a', repo, pipeline: 'plan-only' })).json()) as Run;
+    expect((await post(app, '/api/runs', { prompt: 'b', repo, pipeline: 'plan-only' })).status).toBe(409);
+    expect((await post(app, `/api/runs/${first.run_id}/approve`, {})).status).toBe(409);
+    expect((await post(app, `/api/runs/${first.run_id}/abort`, {})).status).toBe(202);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('applies human decisions and continues the run', async () => {
+    const started: string[] = [];
+    const app = appWith({ driveFn: async (_env, runId) => (started.push(runId), env.store.load(runId)) });
+    const run = createRun(env, { prompt: 'x', repo, pipeline: 'plan-only' });
+    env.store.save({ ...run, status: 'awaiting_human', current_gate: 'plan', pause: { kind: 'escalation', reason: 'stuck' } });
+
+    expect((await post(app, `/api/runs/${run.run_id}/guide`, { text: '' })).status).toBe(400);
+    expect((await post(app, `/api/runs/${run.run_id}/guide`, { text: 'Use the README' })).status).toBe(202);
+    expect(started).toEqual([run.run_id]);
+    expect(env.store.load(run.run_id).guidance).toEqual(['Use the README']);
+
+    // Not paused any more: the CLI rule rejects a second decision.
+    expect((await post(app, `/api/runs/${run.run_id}/draft`, {})).status).toBe(409);
+  });
+
+  it('returns pipelines by id only', async () => {
+    const app = appWith();
+    expect(((await (await call(app, '/api/pipelines/feature')).json()) as { start: string }).start).toBe('intake');
+    expect((await call(app, '/api/pipelines/..%2Fpackage')).status).toBe(404);
+  });
+});
+
+describe('costSummary', () => {
+  const run = (over: Partial<Run>): Run =>
+    ({
+      run_id: '0001',
+      pipeline: 'feature@1',
+      mode: 'standard',
+      status: 'succeeded',
+      created_at: '2026-12-01T00:00:00Z',
+      gates: {},
+      budget: { limit_usd: 2, spent_usd: 0 },
+      ...over,
+    }) as Run;
+
+  it('sums the month by gate, by model (advisor apart) and by mode', () => {
+    const summary = costSummary(
+      [
+        run({
+          budget: { limit_usd: 2, spent_usd: 0.5 },
+          gates: {
+            plan: { status: 'succeeded', attempts: 1, cost_usd: 0.1, artifacts: [], model: 'opus' },
+            execute: { status: 'succeeded', attempts: 1, cost_usd: 0.4, artifacts: [], model: 'haiku', advisor: { model: 'opus', calls: 1, cost_usd: 0.15 } },
+          },
+        }),
+        run({ mode: 'quick', budget: { limit_usd: 2, spent_usd: 0.1 } }),
+        run({ created_at: '2026-11-30T00:00:00Z', budget: { limit_usd: 2, spent_usd: 9 } }),
+      ],
+      new Date('2026-12-10T00:00:00Z'),
+    );
+    expect(summary.month_usd).toBeCloseTo(0.6);
+    expect(summary.runs_this_month).toBe(2);
+    expect(summary.by_gate).toEqual({ plan: 0.1, execute: 0.4 });
+    expect(summary.by_model.opus).toBeCloseTo(0.25);
+    expect(summary.by_model.haiku).toBeCloseTo(0.25);
+    expect(summary.by_mode.quick).toEqual({ runs: 1, succeeded: 1, avg_usd: 0.1 });
+  });
+});

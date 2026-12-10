@@ -1,0 +1,21 @@
+id: node-api-body-tests
+fixture: node-api
+intent: test
+prompt: >
+  The tests only check the status codes of the error responses. Add tests that
+  also check the exact response bodies: { error: 'not found' } for unknown routes
+  and { error: 'could not list users' } when the database fails. Do not change
+  anything under src/.
+acceptance:
+  - A test asserts the exact 404 body for unknown routes
+  - A test asserts the exact 500 body when the database fails
+  - No file under src/ changes
+# The tests must catch these bugs: each one changes a body the task asks to pin.
+grader:
+  mutants:
+    - file: src/app.ts
+      find: "{ error: 'not found' }"
+      replace: "{ error: 'missing' }"
+    - file: src/routes/users.ts
+      find: "'could not list users'"
+      replace: "'database error'"

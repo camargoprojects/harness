@@ -1,0 +1,5 @@
+{
+  "name": "orchestrator-core",
+  "version": "0.1.0",
+  "description": "Orchestrator gate agents: planner, executor, reviewer, retro"
+}

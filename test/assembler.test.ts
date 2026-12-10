@@ -1,0 +1,196 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import {
+  BudgetExhaustedError,
+  agentPrompt,
+  assembleGate,
+  gateBudget,
+  isolationViolations,
+  personalSkillNames,
+  type AssemblerContext,
+} from '../src/config/assembler.js';
+import { ConfigSchema } from '../src/config/config.js';
+import { detectFlavor, loadFlavor } from '../src/config/flavor.js';
+import type { InitInfo } from '../src/runner/gate-runner.js';
+
+const harnessRoot = fileURLToPath(new URL('..', import.meta.url));
+const flavor = loadFlavor(join(harnessRoot, 'flavors', 'node'));
+const config = ConfigSchema.parse({});
+const ctx: AssemblerContext = { config, flavor, harnessRoot, personalSkills: ['contabilidade-2026', 'lissandra'] };
+
+const cleanInit: InitInfo = {
+  sessionId: 's',
+  model: 'claude-haiku-5-5',
+  tools: ['Read', 'Grep', 'Glob', 'StructuredOutput'],
+  mcpServers: [],
+  plugins: ['orchestrator-core', 'flavor-node'],
+  skills: ['claude-api', 'run'],
+};
+
+describe('flavor', () => {
+  it('loads the node flavor with argv-form checks', () => {
+    expect(flavor.id).toBe('node');
+    expect(flavor.checks.map((c) => c.id)).toEqual(['lint', 'types', 'test', 'secrets']);
+    expect(flavor.checks[0]!.run[0]).toBe('npx');
+  });
+
+  describe('detection', () => {
+    let dir: string;
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    it('detects node when package.json exists and angular.json does not', () => {
+      dir = mkdtempSync(join(tmpdir(), 'orc-detect-'));
+      const flavors = join(harnessRoot, 'flavors');
+      expect(detectFlavor(flavors, dir)).toBeNull();
+      writeFileSync(join(dir, 'package.json'), '{}');
+      expect(detectFlavor(flavors, dir)?.id).toBe('node');
+      writeFileSync(join(dir, 'angular.json'), '{}');
+      expect(detectFlavor(flavors, dir)).toBeNull();
+    });
+  });
+});
+
+describe('assembleGate', () => {
+  it('gives the planner read-only tools, the planner prompt and the plan model', () => {
+    const gate = assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.model).toBe('claude-opus-5-5');
+    expect(gate.options.tools).toEqual(['Read', 'Grep', 'Glob']);
+    expect(gate.options.appendSystemPrompt).toMatch(/^You are the planner/);
+    expect(gate.options.appendSystemPrompt).not.toContain('---');
+    expect(gate.budgetUsd).toBe(0.4);
+  });
+
+  it('marks gate sessions so repo hooks skip checks the verify gate owns, and turns off auto memory', () => {
+    const gate = assembleGate({ gate: 'execute', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.options.env).toMatchObject({ ORCHESTRATOR_GATE: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  });
+
+  it('lets the executor run only the flavor-allowed commands and denies git commit/push', () => {
+    const gate = assembleGate({ gate: 'execute', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.model).toBe('claude-haiku-5-5');
+    expect(gate.options.allowedTools).toContain('Bash(npx vitest *)');
+    expect(gate.options.disallowedTools).toEqual(expect.arrayContaining(['Bash(git commit *)', 'Bash(git push *)']));
+    expect(gate.options.permissionMode).toBe('dontAsk');
+  });
+
+  it('keeps the reviewer read-only', () => {
+    const gate = assembleGate({ gate: 'review', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.options.tools).not.toContain('Edit');
+    expect(gate.options.tools).not.toContain('Write');
+    expect(gate.options.allowedTools).toContain('Bash(git diff *)');
+  });
+
+  it('loads the core and flavor plugins and expects exactly those', () => {
+    const gate = assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.options.pluginDirs).toHaveLength(2);
+    expect(gate.expected.plugins).toEqual(['orchestrator-core', 'flavor-node']);
+  });
+
+  it('honors a per-run model override', () => {
+    const gate = assembleGate({ gate: 'review', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2, model: 'claude-opus-5-5' }, ctx);
+    expect(gate.model).toBe('claude-opus-5-5');
+  });
+
+  it('every agent prompt file exists', () => {
+    for (const agent of ['planner', 'executor', 'reviewer', 'retro']) {
+      expect(agentPrompt(harnessRoot, agent).length).toBeGreaterThan(200);
+    }
+  });
+});
+
+describe('config', () => {
+  it('fills the gates a partial config.yaml leaves out with the defaults', () => {
+    const partial = ConfigSchema.parse({ models: { plan: 'opus' }, budget: { run_usd: 1, gate_usd: { plan: 0.3 } } });
+    expect(partial.models).toMatchObject({ plan: 'opus', intake: 'claude-haiku-5-5', review: 'claude-sonnet-5-5' });
+    expect(partial.budget).toMatchObject({ run_usd: 1, gate_usd: { plan: 0.3, intake: 0.02, execute: 1 } });
+    expect(partial.review_deep_model).toBe('claude-opus-5-5');
+  });
+});
+
+describe('intake classifier and effort', () => {
+  it('runs the classifier on Haiku with no tools and low effort', () => {
+    const gate = assembleGate({ gate: 'intake', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx);
+    expect(gate.model).toBe('claude-haiku-5-5');
+    expect(gate.options.tools).toEqual([]);
+    expect(gate.options.effort).toBe('low');
+    expect(gate.options.appendSystemPrompt).toMatch(/^You are the request classifier/);
+    expect(gate.budgetUsd).toBe(0.02);
+  });
+
+  it('gives the executor an Opus advisor by default (D24); advisors: {} turns it off', () => {
+    const at = (gate: 'execute' | 'plan', c: AssemblerContext) => assembleGate({ gate, cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, c).options.advisor;
+    expect(at('execute', ctx)).toBe('claude-opus-5-5');
+    expect(at('plan', ctx)).toBeUndefined();
+    expect(at('execute', { ...ctx, config: ConfigSchema.parse({ advisors: {} }) })).toBeUndefined();
+  });
+
+  it('lets a call override the effort of its gate profile', () => {
+    expect(assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx).options.effort).toBeUndefined();
+    expect(assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2, effort: 'low' }, ctx).options.effort).toBe('low');
+  });
+});
+
+describe('gateBudget', () => {
+  it('caps the gate at the smaller of its own cap and what is left of the run', () => {
+    expect(gateBudget('execute', config, 2)).toBe(1);
+    expect(gateBudget('execute', config, 0.3)).toBe(0.3);
+  });
+
+  it('refuses to start a gate when the run budget is gone', () => {
+    expect(() => gateBudget('plan', config, 0)).toThrow(BudgetExhaustedError);
+  });
+});
+
+describe('isolationViolations', () => {
+  const expected = { tools: ['Read', 'Grep', 'Glob'], mcpServers: [], plugins: ['orchestrator-core', 'flavor-node'], personalSkills: ['contabilidade-2026'] };
+
+  it('accepts a clean session (built-in skills are allowed)', () => {
+    expect(isolationViolations(cleanInit, expected)).toEqual([]);
+  });
+
+  it('flags personal skills, foreign plugins, MCP servers and extra tools', () => {
+    const dirty: InitInfo = {
+      ...cleanInit,
+      tools: [...cleanInit.tools, 'Bash'],
+      mcpServers: ['github'],
+      plugins: [...cleanInit.plugins, 'some-plugin'],
+      skills: ['contabilidade-2026', 'some-plugin:deploy', 'flavor-node:conventions'],
+    };
+    expect(isolationViolations(dirty, expected)).toEqual([
+      'unexpected tool: Bash',
+      'unexpected MCP server: github',
+      'unexpected plugin: some-plugin',
+      'personal skill loaded: contabilidade-2026',
+      'skill from unexpected plugin: some-plugin:deploy',
+    ]);
+  });
+
+  it('lists personal skills from ~/.claude/skills', () => {
+    const home = mkdtempSync(join(tmpdir(), 'orc-claude-home-'));
+    mkdirSync(join(home, 'skills', 'my-skill'), { recursive: true });
+    expect(personalSkillNames(home)).toEqual(['my-skill']);
+    expect(personalSkillNames(join(home, 'missing'))).toEqual([]);
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe('interactive skills of orchestrator-core', () => {
+  const pluginDir = fileURLToPath(new URL('../plugins/orchestrator-core/', import.meta.url));
+
+  it.each([
+    ['plan', 'planner'],
+    ['review', 'reviewer'],
+  ])('/orchestrator-core:%s is user-only and reuses the %s prompt', (skill, agent) => {
+    const text = readFileSync(join(pluginDir, 'skills', skill, 'SKILL.md'), 'utf8');
+    const front = parse(/^---\n([\s\S]*?)\n---/.exec(text)![1]!) as Record<string, unknown>;
+    expect(front.name).toBe(skill);
+    // Hidden from the model, so gate sessions that load the plugin do not pay for the description.
+    expect(front['disable-model-invocation']).toBe(true);
+    expect(text).toContain(`\${CLAUDE_SKILL_DIR}/../../agents/${agent}.md`);
+    expect(existsSync(join(pluginDir, 'agents', `${agent}.md`))).toBe(true);
+  });
+});

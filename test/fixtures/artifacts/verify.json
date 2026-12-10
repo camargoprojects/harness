@@ -1,0 +1,15 @@
+{
+  "all_green": false,
+  "checks": [
+    { "id": "lint", "command": "npm run lint", "status": "pass", "duration_ms": 2100, "failures": [] },
+    { "id": "types", "command": "npx tsc --noEmit", "status": "pass", "duration_ms": 3400, "failures": [] },
+    {
+      "id": "test",
+      "command": "npm test",
+      "status": "fail",
+      "duration_ms": 5200,
+      "failures": [{ "file": "test/health.test.ts", "line": 18, "message": "expected 503, received 200" }]
+    }
+  ],
+  "tests_modified": []
+}

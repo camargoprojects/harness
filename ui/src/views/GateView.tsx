@@ -1,0 +1,90 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { Card, ErrorNote, Link } from '../components';
+import { usePolling } from '../hooks';
+import { artifactsForGate, describeEvent, lessonsLoaded, toolCalls } from '../lib/events';
+import { usd } from '../lib/format';
+import { runPath } from '../lib/route';
+import { useRunEvents } from './RunView';
+
+function Artifact({ id, name }: { id: string; name: string }) {
+  const [text, setText] = useState<string>();
+  useEffect(() => {
+    api.artifact(id, name).then(
+      (t) => setText(name.endsWith('.json') ? JSON.stringify(JSON.parse(t), null, 2) : t),
+      (e: unknown) => setText(String(e)),
+    );
+  }, [id, name]);
+  return (
+    <details className="rounded-md border border-zinc-200" open={name === 'review.json' || name === 'plan.md'}>
+      <summary className="cursor-pointer px-3 py-2 font-mono text-sm">{name}</summary>
+      <pre className="max-h-[32rem] overflow-auto border-t border-zinc-100 bg-zinc-50 p-3 text-xs whitespace-pre-wrap">{text ?? '...'}</pre>
+    </details>
+  );
+}
+
+export function GateView({ id, gate }: { id: string; gate: string }) {
+  const { data, error } = usePolling(() => api.run(id), 3000, [id]);
+  const events = useRunEvents(id);
+  if (error && !data) return <ErrorNote message={error} />;
+  if (!data) return <p className="text-sm text-zinc-500">Carregando...</p>;
+  const state = data.run.gates[gate as keyof typeof data.run.gates];
+  const tools = toolCalls(events, gate);
+  const lessons = lessonsLoaded(events, gate);
+  const names = artifactsForGate(gate, data.artifacts);
+
+  const facts: [string, string][] = state
+    ? [
+        ['status', `${state.status}${state.result ? ` / ${state.result}` : ''}`],
+        ['tentativas', String(state.attempts)],
+        ['modelo', state.model ?? '-'],
+        ['custo', usd(state.cost_usd)],
+        ['tokens in/out/cache', state.tokens ? `${state.tokens.input}/${state.tokens.output}/${state.tokens.cache_read}` : '-'],
+        ['contexto inicial', state.context_tokens !== undefined ? `${state.context_tokens} tokens` : '-'],
+        ['advisor', state.advisor ? `${state.advisor.model}: ${state.advisor.calls}x, ${usd(state.advisor.cost_usd)}` : '-'],
+        ['sessão', state.session_id ?? '-'],
+        ['erro', state.error ?? '-'],
+      ]
+    : [];
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm">
+        <Link to={runPath(id)}>Run {id}</Link> / <b>{gate}</b>
+      </p>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card title="Gate">
+          {!state && <p className="text-sm text-zinc-500">Este gate ainda não rodou.</p>}
+          <dl className="space-y-1 text-sm">
+            {facts.map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-3">
+                <dt className="text-zinc-500">{k}</dt>
+                <dd className="break-all text-right font-mono text-xs">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {lessons.length > 0 && <p className="mt-3 text-sm">Lições: {lessons.join(', ')}</p>}
+        </Card>
+        <div className="space-y-2 lg:col-span-2">
+          <Card title="Artefatos">
+            {names.length === 0 && <p className="text-sm text-zinc-500">Nenhum.</p>}
+            <div className="space-y-2">
+              {names.map((n) => (
+                <Artifact key={n} id={id} name={n} />
+              ))}
+            </div>
+          </Card>
+          <Card title={`Ferramentas usadas (${tools.length})`}>
+            <ol className="max-h-80 space-y-1 overflow-auto font-mono text-xs">
+              {tools.map((e) => (
+                <li key={e.seq} className="break-all">
+                  <span className="text-zinc-400">{e.at.slice(11, 19)}</span> {describeEvent(e, data.run.worktree)}
+                </li>
+              ))}
+            </ol>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

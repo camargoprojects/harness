@@ -1,0 +1,39 @@
+id: node
+version: 0.1.0
+domain: software
+workspace: git
+detect:
+  all: [package.json]
+  none: [angular.json]
+setup:
+  - [npm, ci, --no-audit, --no-fund]
+checks:
+  - id: lint
+    run: [npx, eslint, ., --format, json]
+    parser: eslint-json
+  - id: types
+    run: [npx, tsc, --noEmit, --pretty, 'false']
+    parser: tsc
+  - id: test
+    run: [npx, vitest, run, --reporter=json, '--outputFile={report}']
+    parser: vitest-json
+  - id: secrets
+    run: [gitleaks, detect, --no-banner, --redact, --source, .]
+    parser: exit-code
+test_globs: ['test/**', '**/*.test.ts', '**/*.spec.ts']
+review:
+  rubric: rubric.yaml
+deliveries: [pr]
+permissions:
+  allow:
+    - Bash(npm run *)
+    - Bash(npm test *)
+    - Bash(npx tsc *)
+    - Bash(npx vitest *)
+    - Bash(npx eslint *)
+  deny:
+    - Read(./.env*)
+    - Bash(git commit *)
+    - Bash(git push *)
+    - Bash(npm publish *)
+    - Bash(npm install *)

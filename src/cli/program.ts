@@ -1,0 +1,287 @@
+import { readFileSync } from 'node:fs';
+import { Command, Option } from 'commander';
+import {
+  abort,
+  addBaseline,
+  approve,
+  clean,
+  createRun,
+  defaultEnv,
+  draft,
+  drive,
+  formatRun,
+  guide,
+  initFixture,
+  listRuns,
+  readBaselines,
+  report,
+  resume,
+  type Env,
+} from './commands.js';
+import type { Run } from '../config/schemas.js';
+import { DEFAULT_PORT, startServer } from '../server/index.js';
+import { evalReport, runEval } from '../evals/run-eval.js';
+import { approveLesson, listLessons, retireLesson, type Lesson } from '../lessons/lessons.js';
+import { formatReport, runChecks, runCommand, type RunCommand } from './doctor.js';
+
+// Works from both src/cli (tests) and dist/cli (built): package.json is two levels up.
+const pkg = JSON.parse(
+  readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+) as { version: string };
+
+export interface ProgramDeps {
+  run: RunCommand;
+  nodeVersion: string;
+  print: (text: string) => void;
+  env?: () => Env;
+}
+
+const defaultDeps: ProgramDeps = {
+  run: runCommand,
+  nodeVersion: process.versions.node,
+  print: (text) => console.log(text),
+};
+
+export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
+  const env = () => (deps.env ?? (() => defaultEnv(deps.print)))();
+  const program = new Command()
+    .name('orc')
+    .description('Orchestrator: personal agentic engineering harness')
+    .version(pkg.version);
+
+  program
+    .command('doctor')
+    .description('Check the required tools and, with --repo, the size of the repo\'s CLAUDE.md')
+    .option('--repo <path>', 'target repository whose CLAUDE.md every gate loads')
+    .action(async (opts: { repo?: string }) => {
+      const results = await runChecks(deps.run, deps.nodeVersion, opts.repo);
+      deps.print(formatReport(results));
+      if (results.some((r) => !r.ok)) process.exitCode = 1;
+    });
+
+  program
+    .command('run')
+    .description('Create a run and drive it through the pipeline')
+    .argument('[prompt]', 'what to do (or use --task)')
+    .requiredOption('--repo <path>', 'target git repository')
+    .option('--task <id>', 'golden task from evals/tasks')
+    .option('--base <branch>', 'base branch (default: current branch)')
+    .addOption(new Option('--mode <mode>', 'pipeline depth').choices(['quick', 'standard', 'full']))
+    .option('--acceptance <criteria...>', 'extra acceptance criteria')
+    .option('--budget <usd>', 'run budget in USD', parseFloat)
+    .action(async (prompt: string | undefined, opts) => {
+      const e = env();
+      const run = createRun(e, { ...opts, ...(prompt ? { prompt } : {}) });
+      deps.print(`Run ${run.run_id} criado (${run.flavor}, branch ${run.branch}).`);
+      deps.print(formatRun(await drive(e, run.run_id)));
+    });
+
+  // Prints where the deliverable of a plan-only/review-only run was written.
+  const printDelivery = (e: Env, run: Run) => {
+    deps.print(formatRun(run));
+    if (run.status !== 'succeeded') return;
+    const delivery = e.store.readArtifact(run.run_id, 'delivery.json') as { path?: string };
+    if (delivery.path) deps.print(`\nResultado: ${delivery.path}`);
+  };
+
+  program
+    .command('plan')
+    .description('Plan a change without executing it (writes plan.md)')
+    .argument('<prompt>', 'what to plan')
+    .requiredOption('--repo <path>', 'target git repository')
+    .option('--base <branch>', 'base branch (default: current branch)')
+    .option('--acceptance <criteria...>', 'extra acceptance criteria')
+    .option('--budget <usd>', 'run budget in USD', parseFloat)
+    .action(async (prompt: string, opts) => {
+      const e = env();
+      const run = createRun(e, { ...opts, prompt, pipeline: 'plan-only' });
+      deps.print(`Run ${run.run_id} criado (plano, ${run.flavor}).`);
+      printDelivery(e, await drive(e, run.run_id));
+    });
+
+  program
+    .command('review')
+    .description('Review the checked-out branch against a base (writes review-report.md)')
+    .argument('[prompt]', 'what the change is meant to do')
+    .requiredOption('--repo <path>', 'git repository with the branch checked out')
+    .option('--base <branch>', 'base branch', 'main')
+    .option('--acceptance <criteria...>', 'acceptance criteria to check')
+    .option('--budget <usd>', 'run budget in USD', parseFloat)
+    .action(async (prompt: string | undefined, opts) => {
+      const e = env();
+      const run = createRun(e, { ...opts, ...(prompt ? { prompt } : {}), pipeline: 'review-only' });
+      deps.print(`Run ${run.run_id} criado (review de ${run.branch} contra ${run.base}).`);
+      printDelivery(e, await drive(e, run.run_id));
+    });
+
+  program
+    .command('serve')
+    .description('Open the local panel (runs, approvals, costs) on 127.0.0.1')
+    .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
+    .option('--open', 'open the panel in the browser')
+    .action(async (opts: { port: number; open?: boolean }) => {
+      const url = await startServer(env(), opts.port, !!opts.open);
+      deps.print(`Painel em ${url} (Ctrl-C para parar).`);
+    });
+
+  program
+    .command('status')
+    .description('Show one run, or the latest runs')
+    .argument('[id]')
+    .action((id?: string) => {
+      const e = env();
+      if (id) return deps.print(formatRun(e.store.load(id)));
+      const runs = listRuns(e);
+      if (!runs.length) return deps.print('Nenhum run ainda.');
+      for (const r of runs) {
+        deps.print(`${r.run_id}  ${r.status.padEnd(17)} ${(r.current_gate ?? '-').padEnd(8)} US$ ${r.budget.spent_usd.toFixed(3)}  ${r.branch}`);
+      }
+    });
+
+  const continueAfter = async (e: Env, id: string) => deps.print(formatRun(await drive(e, id)));
+
+  program
+    .command('resume')
+    .argument('<id>')
+    .description('Continue a paused or interrupted run')
+    .action(async (id: string) => {
+      const e = env();
+      resume(e, id);
+      await continueAfter(e, id);
+    });
+
+  program
+    .command('approve')
+    .argument('<id>')
+    .option('--note <text>')
+    .description('Approve the pending gate output and continue')
+    .action(async (id: string, opts: { note?: string }) => {
+      const e = env();
+      approve(e, id, 'approved', opts.note);
+      await continueAfter(e, id);
+    });
+
+  program
+    .command('reject')
+    .argument('<id>')
+    .option('--note <text>')
+    .description('Reject the pending gate output (aborts the run)')
+    .action((id: string, opts: { note?: string }) => deps.print(formatRun(approve(env(), id, 'rejected', opts.note))));
+
+  program
+    .command('guide')
+    .argument('<id>')
+    .argument('<text>')
+    .description('Give guidance to an escalated run and continue')
+    .action(async (id: string, text: string) => {
+      const e = env();
+      guide(e, id, text);
+      await continueAfter(e, id);
+    });
+
+  program
+    .command('draft')
+    .argument('<id>')
+    .description('Deliver an escalated run as a draft PR')
+    .action(async (id: string) => {
+      const e = env();
+      draft(e, id);
+      await continueAfter(e, id);
+    });
+
+  program
+    .command('abort')
+    .argument('<id>')
+    .description('Stop a run')
+    .action((id: string) => deps.print(formatRun(abort(env(), id))));
+
+  program
+    .command('clean')
+    .description('Remove worktrees of finished runs (branches are kept)')
+    .action(() => {
+      const removed = clean(env());
+      deps.print(removed.length ? removed.map((p) => `removido ${p}`).join('\n') : 'Nada para limpar.');
+    });
+
+  const lessons = program.command('lessons').description('Review lessons proposed by the retro gate');
+  lessons
+    .command('review')
+    .description('List candidate and active lessons')
+    .action(() => {
+      const home = env().home;
+      const show = (title: string, items: Lesson[]) => {
+        deps.print(`${title} (${items.length})`);
+        for (const l of items) {
+          deps.print(`  ${l.id}  [${l.meta.scope}; ${l.meta.gates.join(',')}; carregada ${l.meta.counters.loaded}x]\n    ${l.meta.title}`);
+        }
+      };
+      show('Candidatas', listLessons(home, 'candidate'));
+      show('Ativas', listLessons(home, 'active'));
+      deps.print('\nAprovar: orc lessons approve <id> [--globs ...] [--keywords ...]  |  Rejeitar/aposentar: orc lessons retire <id> --reason <texto>');
+    });
+  lessons
+    .command('approve')
+    .argument('<id>')
+    .option('--globs <globs...>', 'load only when the gate touches matching files')
+    .option('--keywords <words...>', 'load only when the gate prompt mentions one of these')
+    .description('Activate a candidate lesson')
+    .action((id: string, opts: { globs?: string[]; keywords?: string[] }) => {
+      const when = opts.globs || opts.keywords ? { globs: opts.globs ?? [], keywords: opts.keywords ?? [] } : undefined;
+      const lesson = approveLesson(env().home, id, when);
+      deps.print(`Lição ativa: ${lesson.meta.title}`);
+    });
+  lessons
+    .command('retire')
+    .argument('<id>')
+    .requiredOption('--reason <text>', 'why (rejected, obsolete, harmful, promoted...)')
+    .description('Reject a candidate or retire an active lesson (the file is kept)')
+    .action((id: string, opts: { reason: string }) => {
+      const lesson = retireLesson(env().home, id, opts.reason);
+      deps.print(`Lição aposentada: ${lesson.meta.title}`);
+    });
+
+  program
+    .command('fixture')
+    .argument('<name>', 'fixture under evals/fixtures')
+    .argument('<dest>', 'where to create the repository')
+    .description('Create a test repository from a fixture')
+    .action((name: string, dest: string) => deps.print(`Fixture criado em ${initFixture(env(), name, dest)}`));
+
+  program
+    .command('baseline')
+    .description('Record the cost of doing a task interactively (for the economy report)')
+    .requiredOption('--task <id>')
+    .requiredOption('--cost <usd>', 'cost shown by /cost', parseFloat)
+    .requiredOption('--tokens <n>', 'total tokens shown by /cost', (v) => parseInt(v, 10))
+    .option('--note <text>')
+    .action((opts: { task: string; cost: number; tokens: number; note?: string }) => {
+      addBaseline(env(), { task: opts.task, cost_usd: opts.cost, tokens: opts.tokens, ...(opts.note ? { note: opts.note } : {}) });
+      deps.print('Baseline registrada.');
+    });
+
+  const evals = program.command('eval').description('Golden tasks: run them unattended and compare harness commits');
+  evals
+    .command('run', { isDefault: true })
+    .description('Run golden tasks, each on a fresh fixture repo, and grade them (spends Claude quota)')
+    .option('--tasks <ids...>', 'only these tasks (default: all in evals/tasks)')
+    .addOption(new Option('--mode <mode>', 'pipeline depth').choices(['quick', 'standard', 'full']))
+    .option('--budget <usd>', 'budget per run in USD', parseFloat)
+    .action(async (opts: { tasks?: string[]; mode?: Run['mode']; budget?: number }) => {
+      const results = await runEval(env(), opts);
+      deps.print(`${results.filter((r) => r.passed).length}/${results.length} tarefas aprovadas. Veja \`orc eval report\`.`);
+    });
+  evals
+    .command('report')
+    .description('Compare eval results across harness commits and with the baseline')
+    .action(() => {
+      const e = env();
+      deps.print(evalReport(e.harnessRoot, readBaselines(e)));
+    });
+
+  program
+    .command('report')
+    .description('Compare the baseline with Orchestrator runs')
+    .action(() => deps.print(report(env())));
+
+  return program;
+}

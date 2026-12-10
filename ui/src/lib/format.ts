@@ -1,0 +1,47 @@
+import type { Run } from '../../../src/config/schemas.js';
+
+export const usd = (value: number | null | undefined, digits = 3) =>
+  value === null || value === undefined ? '-' : `US$ ${value.toFixed(digits)}`;
+
+export const STATUS_LABEL: Record<Run['status'], string> = {
+  queued: 'na fila',
+  running: 'rodando',
+  awaiting_approval: 'aguardando aprovação',
+  awaiting_human: 'aguardando você',
+  succeeded: 'concluído',
+  failed: 'falhou',
+  aborted: 'abortado',
+};
+
+export type Tone = 'neutral' | 'active' | 'waiting' | 'good' | 'bad';
+
+export function runTone(status: Run['status']): Tone {
+  if (status === 'running' || status === 'queued') return 'active';
+  if (status === 'awaiting_approval' || status === 'awaiting_human') return 'waiting';
+  if (status === 'succeeded') return 'good';
+  if (status === 'failed') return 'bad';
+  return 'neutral';
+}
+
+type GateStatus = NonNullable<Run['gates'][keyof Run['gates']]>['status'];
+
+export function gateTone(status: GateStatus | 'pending', current: boolean): Tone {
+  if (current && status !== 'succeeded') return status === 'failed' ? 'bad' : 'active';
+  if (status === 'succeeded') return 'good';
+  if (status === 'failed') return 'bad';
+  return 'neutral';
+}
+
+export const TONE_CLASS: Record<Tone, string> = {
+  neutral: 'bg-zinc-100 text-zinc-600 border-zinc-300',
+  active: 'bg-sky-50 text-sky-800 border-sky-400',
+  waiting: 'bg-amber-50 text-amber-900 border-amber-400',
+  good: 'bg-emerald-50 text-emerald-800 border-emerald-400',
+  bad: 'bg-rose-50 text-rose-800 border-rose-400',
+};
+
+export const needsYou = (run: Pick<Run, 'status'>) => run.status === 'awaiting_approval' || run.status === 'awaiting_human';
+
+export function shortDate(iso: string): string {
+  return iso.slice(0, 16).replace('T', ' ');
+}

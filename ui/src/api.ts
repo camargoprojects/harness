@@ -1,0 +1,68 @@
+import type { OrcEvent, Run } from '../../src/config/schemas.js';
+import type { Pipeline } from '../../src/maestro/pipeline.js';
+import type { CostSummary } from '../../src/server/costs.js';
+
+export type RunView = Run & { active: boolean };
+export type RunListItem = RunView & { prompt: string | null };
+export interface RunDetail {
+  run: RunView;
+  prompt: string | null;
+  artifacts: string[];
+}
+export interface NewRun {
+  prompt?: string;
+  repo: string;
+  pipeline: 'feature' | 'plan-only' | 'review-only';
+  base?: string;
+  mode?: 'quick' | 'standard' | 'full';
+  acceptance?: string[];
+  budget?: number;
+}
+
+const token = document.querySelector<HTMLMetaElement>('meta[name="orc-token"]')?.content ?? '';
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { 'x-orc-token': token, 'content-type': 'application/json', ...init.headers },
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text;
+    try {
+      message = (JSON.parse(text) as { error?: string }).error ?? text;
+    } catch {
+      // plain-text error
+    }
+    throw new Error(message || `HTTP ${response.status}`);
+  }
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export const api = {
+  runs: () => request<RunListItem[]>('/api/runs'),
+  run: (id: string) => request<RunDetail>(`/api/runs/${id}`),
+  artifact: async (id: string, name: string): Promise<string> => {
+    const response = await fetch(`/api/runs/${id}/artifacts/${encodeURIComponent(name)}`, { headers: { 'x-orc-token': token } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.text();
+  },
+  pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
+  costs: () => request<CostSummary>('/api/costs'),
+  create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
+  act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>
+    request<RunView>(`/api/runs/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) }),
+};
+
+// EventSource reconnects by itself and sends Last-Event-ID, so no event is lost or repeated.
+export function subscribeEvents(id: string, onEvent: (event: OrcEvent) => void): () => void {
+  const source = new EventSource(`/api/runs/${id}/events?token=${encodeURIComponent(token)}`);
+  const handler = (message: MessageEvent<string>) => onEvent(JSON.parse(message.data) as OrcEvent);
+  const types: OrcEvent['type'][] = [
+    'run.created', 'mode.decided', 'model.escalated', 'gate.started', 'tool.called', 'tool.result', 'cost.updated',
+    'artifact.written', 'approval.requested', 'approval.resolved', 'escalation.raised', 'gate.completed',
+    'delivery.completed', 'lesson.proposed', 'lesson.loaded',
+  ];
+  for (const type of types) source.addEventListener(type, handler);
+  return () => source.close();
+}

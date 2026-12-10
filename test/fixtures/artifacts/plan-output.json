@@ -1,0 +1,30 @@
+{
+  "summary": "Add GET /health that reports database availability.",
+  "acceptance_criteria": [
+    { "id": "AC-1", "text": "GET /health returns 200 with { status: 'ok' } when the database responds" },
+    { "id": "AC-2", "text": "GET /health returns 503 with { status: 'down' } when db.ping() fails" }
+  ],
+  "subtasks": [
+    {
+      "id": "S1",
+      "goal": "Create the /health route returning 200",
+      "files_to_change": ["src/routes/health.ts", "src/app.ts"],
+      "context_files": ["src/routes/users.ts:1-30"],
+      "steps": ["Create a Fastify route at GET /health", "Register it in src/app.ts"],
+      "acceptance": ["GET /health returns 200 with { status: 'ok' }"],
+      "verify_cmd": "npx vitest run test/health.test.ts",
+      "do_not_touch": ["src/db/**"]
+    },
+    {
+      "id": "S2",
+      "goal": "Return 503 when the database does not respond",
+      "files_to_change": ["src/routes/health.ts"],
+      "context_files": ["src/db/client.ts:10-25"],
+      "steps": ["Call db.ping() with a 1s timeout", "On error, respond 503 with { status: 'down' }"],
+      "acceptance": ["GET /health returns 503 if db.ping() fails"],
+      "verify_cmd": "npx vitest run test/health.test.ts",
+      "do_not_touch": ["src/db/**"]
+    }
+  ],
+  "risks": ["db.ping() may not exist in the client and need to be added"]
+}

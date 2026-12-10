@@ -1,0 +1,13 @@
+id: node-api-not-found-helper
+fixture: node-api
+intent: refactor
+prompt: >
+  Refactor: add an exported function notFound(): HttpResponse to src/http.ts that
+  returns { status: 404, body: { error: 'not found' } }, and use it in src/app.ts
+  instead of the inline response object. Behavior must not change.
+acceptance:
+  - src/http.ts exports notFound() returning the 404 response
+  - src/app.ts uses notFound() instead of building the object inline
+  - All responses stay the same
+grader:
+  hidden_tests: [not-found-helper.test.ts]

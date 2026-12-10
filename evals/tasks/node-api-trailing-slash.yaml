@@ -1,0 +1,14 @@
+id: node-api-trailing-slash
+fixture: node-api
+intent: bugfix
+prompt: >
+  Bug: GET /users/ (with a trailing slash) and GET /users?page=1 (with any query
+  string) return 404. They must be routed exactly like GET /users; the query string
+  can be ignored for now. Unknown paths must still return 404, with or without a
+  trailing slash. Add regression tests.
+acceptance:
+  - GET /users/ returns the same response as GET /users
+  - GET /users with a query string returns the same response as GET /users
+  - Unknown paths still return 404, also with a trailing slash
+grader:
+  hidden_tests: [trailing-slash.test.ts]

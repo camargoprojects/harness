@@ -1,0 +1,21 @@
+id: node-api-create-user
+fixture: node-api
+intent: validation
+prompt: >
+  Add POST /users to create a user. Pass the parsed JSON request body to handle as
+  a new optional fourth argument: handle(method, path, deps, body?: unknown). Add
+  createUser(name: string): Promise<User> to the Db interface; the in-memory
+  database gives each new user the next id (highest existing id + 1, starting at 1)
+  and includes it in listUsers. Validate the body: it must be an object whose name
+  is a string with 1 to 50 characters after trimming; store the trimmed name.
+  Respond 201 with { user } on success, 400 with { error: 'invalid name' } when the
+  body or the name is invalid, and 500 with { error: 'could not create user' } when
+  the database fails. Add tests.
+acceptance:
+  - POST /users with a valid name returns 201 with the new user and the next id
+  - The new user appears in GET /users
+  - Missing, non-object, non-string, blank or over-50-character names return 400 with { error 'invalid name' }
+  - Names are stored trimmed
+  - A database failure returns 500 with { error 'could not create user' }
+grader:
+  hidden_tests: [create-user.test.ts]

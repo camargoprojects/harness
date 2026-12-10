@@ -1,0 +1,181 @@
+import type { AssemblerContext, GateSpec } from '../config/assembler.js';
+import { assembleGate, isolationViolations } from '../config/assembler.js';
+import type { LlmGate } from '../config/config.js';
+import { PlanOutputSchema, type Tokens } from '../config/schemas.js';
+import { listLessons, lessonsSection, markLoaded, selectLessons } from '../lessons/lessons.js';
+import { addTokens } from '../maestro/engine.js';
+import type { GateContext } from '../maestro/engine.js';
+import { parseInit, type RunnerOptions, type RunnerResult, type StreamMessage } from '../runner/gate-runner.js';
+
+export type ClaudeFn = (options: RunnerOptions) => Promise<RunnerResult>;
+
+export interface GateDeps extends AssemblerContext {
+  claude: ClaudeFn;
+  gitAuthor: { name: string; email: string };
+  signal?: AbortSignal;
+  // Orchestrator home; active lessons are read from <home>/lessons/active.
+  home?: string;
+}
+
+// Files a gate works on, for matching lesson globs: the plan's files unless the gate says otherwise.
+function planFiles(ctx: GateContext): string[] {
+  try {
+    const plan = PlanOutputSchema.parse(ctx.store.readArtifact(ctx.run.run_id, 'plan.json'));
+    return plan.subtasks.flatMap((s) => [...s.files_to_change, ...s.context_files.map((f) => f.split(':')[0]!)]);
+  } catch {
+    return [];
+  }
+}
+
+// Appends the selected lessons to a fresh session's prompt (never to a resumed one: it already has them).
+function withLessons(ctx: GateContext, deps: GateDeps, spec: { gate: LlmGate; prompt: string; resume?: string; files?: string[] }): string {
+  if (!deps.home || spec.resume) return spec.prompt;
+  const lessons = selectLessons([...listLessons(deps.home, 'active')], {
+    gate: spec.gate,
+    flavorId: deps.flavor.id,
+    repo: ctx.run.repo,
+    files: spec.files ?? planFiles(ctx),
+    text: spec.prompt,
+  });
+  if (!lessons.length) return spec.prompt;
+  markLoaded(lessons);
+  ctx.store.appendEvent(ctx.run.run_id, 'lesson.loaded', { lessons: lessons.map((l) => l.id) }, ctx.gate);
+  return `${spec.prompt}\n\n${lessonsSection(lessons)}`;
+}
+
+export interface LlmCall {
+  result: RunnerResult;
+  model: string;
+  // Only for fresh sessions: a resumed one starts from the earlier conversation.
+  contextTokens?: number;
+  advisor?: AdvisorUse;
+}
+
+export interface AdvisorUse {
+  model: string;
+  calls: number;
+  cost_usd: number;
+}
+
+// The advisor's share of the session cost: modelUsage entries of the advisor model (full id or alias).
+export function advisorUse(advisor: string | undefined, calls: number, result: RunnerResult): AdvisorUse | undefined {
+  if (!advisor) return undefined;
+  const cost = Object.entries(result.modelCosts ?? {})
+    .filter(([model]) => model.includes(advisor))
+    .reduce((sum, [, usd]) => sum + usd, 0);
+  return { model: advisor, calls, cost_usd: cost };
+}
+
+export function addAdvisor(a: AdvisorUse | undefined, b: AdvisorUse | undefined): AdvisorUse | undefined {
+  if (!a || !b) return a ?? b;
+  return { model: b.model, calls: a.calls + b.calls, cost_usd: a.cost_usd + b.cost_usd };
+}
+
+export function firstTurnTokens(message: StreamMessage): number | undefined {
+  const usage = (message.message as { usage?: Record<string, unknown> } | undefined)?.usage;
+  const t = usageTokens(usage);
+  return t ? t.input + t.cache_read + t.cache_creation : undefined;
+}
+
+function summarizeInput(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== 'object') return {};
+  const record = input as Record<string, unknown>;
+  const summary: Record<string, unknown> = {};
+  for (const key of ['command', 'file_path', 'path', 'pattern']) {
+    if (typeof record[key] === 'string') summary[key] = (record[key] as string).slice(0, 300);
+  }
+  return summary;
+}
+
+// Runs one Claude Code session for a gate: assembles flags, enforces isolation, logs tool calls.
+export async function callClaude(
+  ctx: GateContext,
+  deps: GateDeps,
+  // gateSpentUsd: earlier calls of the same profile in this gate. pendingRunUsd: other spend of the current
+  // gate not yet added to the run (e.g. the executor's cost when the planner is called from execute).
+  spec: Omit<GateSpec, 'cwd' | 'remainingBudgetUsd'> & { gateSpentUsd?: number; pendingRunUsd?: number; files?: string[] },
+): Promise<LlmCall> {
+  const { run, store } = ctx;
+  const runRemaining = run.budget.limit_usd - run.budget.spent_usd - (spec.gateSpentUsd ?? 0) - (spec.pendingRunUsd ?? 0);
+  const gateCap = (deps.config.budget.gate_usd[spec.gate] ?? deps.config.budget.run_usd) - (spec.gateSpentUsd ?? 0);
+  const gateSpec = { ...spec };
+  delete gateSpec.files;
+  const assembled = assembleGate(
+    { ...gateSpec, prompt: withLessons(ctx, deps, spec), cwd: run.worktree, remainingBudgetUsd: Math.min(runRemaining, gateCap) },
+    deps,
+  );
+
+  const controller = new AbortController();
+  if (deps.signal?.aborted) controller.abort();
+  deps.signal?.addEventListener('abort', () => controller.abort(), { once: true });
+  let violations: string[] = [];
+  let contextTokens: number | undefined;
+  let advisorCalls = 0;
+
+  const onMessage = (message: StreamMessage) => {
+    if (message.type === 'system' && message.subtype === 'init') {
+      const init = parseInit(message);
+      violations = isolationViolations(init, assembled.expected);
+      // Without the tool the session would run to the end and return no structured output.
+      if (spec.jsonSchema && !init.tools.includes('StructuredOutput')) {
+        violations.push('the StructuredOutput tool was not registered (rejected --json-schema?)');
+      }
+      if (violations.length) controller.abort();
+      if (init.claudeCodeVersion) run.claude_code_version = init.claudeCodeVersion;
+    }
+    if (message.type === 'assistant') {
+      contextTokens ??= firstTurnTokens(message);
+      const content = (message.message as { content?: unknown[] } | undefined)?.content ?? [];
+      for (const block of content as { type?: string; name?: string; input?: unknown }[]) {
+        if (block.type === 'server_tool_use' && block.name === 'advisor') advisorCalls++;
+        if (block.type === 'tool_use' && block.name !== 'StructuredOutput') {
+          store.appendEvent(run.run_id, 'tool.called', { tool: block.name, ...summarizeInput(block.input) }, ctx.gate);
+        }
+      }
+    }
+  };
+
+  const result = await deps.claude({ ...assembled.options, signal: controller.signal, onMessage });
+  if (violations.length) {
+    throw new Error(`Isolation violation in gate "${spec.gate}": ${violations.join('; ')}`);
+  }
+  const advisor = advisorUse(assembled.options.advisor, advisorCalls, result);
+  return {
+    result,
+    model: assembled.model,
+    ...(contextTokens !== undefined && !spec.resume ? { contextTokens } : {}),
+    ...(advisor ? { advisor } : {}),
+  };
+}
+
+export function usageTokens(usage: Record<string, unknown> | undefined): Tokens | undefined {
+  if (!usage) return undefined;
+  const n = (key: string) => (typeof usage[key] === 'number' ? (usage[key] as number) : 0);
+  return {
+    input: n('input_tokens'),
+    output: n('output_tokens'),
+    cache_read: n('cache_read_input_tokens'),
+    cache_creation: n('cache_creation_input_tokens'),
+  };
+}
+
+// Cost, model, session and tokens of one call, in the shape a GateOutcome expects.
+export function callOutcome(call: LlmCall, extraCostUsd = 0, extraTokens?: Tokens) {
+  const tokens = usageTokens(call.result.usage);
+  const merged = tokens && extraTokens ? addTokens(extraTokens, tokens) : (tokens ?? extraTokens);
+  return {
+    cost_usd: call.result.costUsd + extraCostUsd,
+    model: call.model,
+    ...(call.result.sessionId ? { session_id: call.result.sessionId } : {}),
+    ...(merged ? { tokens: merged } : {}),
+    ...(call.contextTokens !== undefined ? { context_tokens: call.contextTokens } : {}),
+    ...(call.advisor ? { advisor: call.advisor } : {}),
+  };
+}
+
+export function failureReason(gate: LlmGate, result: RunnerResult): string {
+  if (result.subtype === 'error_max_budget_usd') return `Gate "${gate}" reached its budget ($${result.costUsd.toFixed(2)} spent)`;
+  if (result.timedOut) return `Gate "${gate}" timed out`;
+  if (result.aborted) return `Gate "${gate}" was aborted`;
+  return `Gate "${gate}" session ended with ${result.subtype}${result.errors.length ? `: ${result.errors.join('; ')}` : ''}`;
+}

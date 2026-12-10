@@ -1,0 +1,5 @@
+{
+  "name": "flavor-node",
+  "version": "0.1.0",
+  "description": "Orchestrator flavor for Node.js/TypeScript projects"
+}

@@ -1,0 +1,14 @@
+# Review the checked-out branch of an existing repository against a base: checks, then an
+# independent review, then review-report.md. Nothing is changed in the repository.
+id: review-only
+version: 1
+start: intake
+gates:
+  intake: { kind: deterministic, setup: false }
+  verify: { kind: deterministic }
+  review: { kind: llm, agent: reviewer }
+  deliver: { kind: deterministic, strategy: review_report }
+transitions:
+  intake: { ok: verify }
+  verify: { pass: review, fail: review }
+  review: { pass: deliver, fail: deliver }

@@ -1,0 +1,18 @@
+id: node-api-user-by-id
+fixture: node-api
+intent: feature
+prompt: >
+  Add GET /users/:id, which returns one user. Respond 200 with { user } when a
+  user has that id, 404 with { error: 'user not found' } when none does, 400 with
+  { error: 'invalid id' } when the id is not a positive integer (e.g. /users/abc,
+  /users/0, /users/1.5), and 500 with { error: 'could not load user' } when the
+  database fails. Keep handle(method, path, deps) as the entry point and keep
+  GET /users working. Add tests.
+acceptance:
+  - GET /users/:id returns 200 with { user } for an existing id
+  - Unknown ids return 404 with { error 'user not found' }
+  - Ids that are not positive integers return 400 with { error 'invalid id' }
+  - A database failure returns 500 with { error 'could not load user' }
+  - GET /users still returns the list
+grader:
+  hidden_tests: [user-by-id.test.ts]

@@ -1,0 +1,6 @@
+id: empty-grader
+fixture: node-api
+intent: feature
+prompt: Do something.
+acceptance: [Something is done]
+grader: {}

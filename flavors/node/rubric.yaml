@@ -1,0 +1,24 @@
+id: node
+version: 0.1.0
+criteria:
+  - id: R-01
+    title: Correctness
+    check: The change does what the acceptance criteria say, including error paths.
+  - id: R-02
+    title: Tests
+    check: Every new behavior has a test that would fail without the change.
+  - id: R-03
+    title: Acceptance coverage
+    check: Each acceptance criterion is demonstrably met by code and a test.
+  - id: R-04
+    title: Error handling
+    check: Failures from I/O, network and the database are handled, not swallowed.
+  - id: R-05
+    title: Security
+    check: No secrets, no injection (SQL, shell, HTML), input validated at the boundary.
+  - id: R-06
+    title: Scope
+    check: No changes outside the plan's files_to_change without a clear reason.
+  - id: R-07
+    title: Types
+    check: No new any, no unsafe casts that hide real type errors.
