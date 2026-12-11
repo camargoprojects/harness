@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, matchesGlob, relative } from 'node:path';
 import type { z } from 'zod';
 import type { Check } from '../config/flavor.js';
-import type { CheckFailureSchema, CheckResultSchema } from '../config/schemas.js';
+import type { CheckFailureSchema, CheckResultSchema, ReviewTarget } from '../config/schemas.js';
 import { git } from '../maestro/workspace.js';
 
 type CheckFailure = z.infer<typeof CheckFailureSchema>;
@@ -150,8 +150,10 @@ export async function runCheck(check: Check, cwd: string, timeoutMs = 10 * 60_00
 // Existing test files that the change modified or deleted. New test files are allowed.
 // Existing test files whose lines were changed or removed since base. Appending new tests to an existing
 // file is allowed (eval M2-11: a "write the missing tests" task was blocked for adding cases).
-export function modifiedExistingTests(worktree: string, base: string, testGlobs: string[]): string[] {
-  const out = git(worktree, ['diff', '--numstat', '--no-renames', '--diff-filter=MD', `${base}...HEAD`]);
+// For a working-tree review the range is the merge-base against the files on disk.
+export function modifiedExistingTests(worktree: string, base: string, testGlobs: string[], target: ReviewTarget = 'commits'): string[] {
+  const range = target === 'worktree' ? git(worktree, ['merge-base', base, 'HEAD']) : `${base}...HEAD`;
+  const out = git(worktree, ['diff', '--numstat', '--no-renames', '--diff-filter=MD', range]);
   if (!out) return [];
   return out
     .split('\n')

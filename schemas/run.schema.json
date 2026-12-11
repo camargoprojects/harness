@@ -71,6 +71,13 @@
       "type": "string",
       "minLength": 1
     },
+    "target": {
+      "type": "string",
+      "enum": [
+        "commits",
+        "worktree"
+      ]
+    },
     "harness_sha": {
       "type": "string",
       "minLength": 1

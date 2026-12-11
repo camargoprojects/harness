@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { personalSkillNames } from '../config/assembler.js';
 import { loadConfig, orchestratorHome, type OrchestratorConfig } from '../config/config.js';
 import { detectFlavor, flavorRef, loadFlavor, type Flavor } from '../config/flavor.js';
-import { parseArtifact, type Run } from '../config/schemas.js';
+import { parseArtifact, type ReviewTarget, type Run } from '../config/schemas.js';
 import { loadTask } from '../evals/tasks.js';
 import { buildHandlers } from '../gates/index.js';
 import type { GhFn } from '../gates/deliver.js';
@@ -15,7 +15,7 @@ import { Maestro, releasePause } from '../maestro/engine.js';
 import { defaultGuards } from '../maestro/guards.js';
 import { loadPipeline } from '../maestro/pipeline.js';
 import { RunStore } from '../maestro/run-store.js';
-import { RepoLock, branchName, git, removeWorktree, worktreePath } from '../maestro/workspace.js';
+import { RepoLock, branchName, git, removeWorktree, reviewTarget, worktreePath } from '../maestro/workspace.js';
 import { runClaude } from '../runner/gate-runner.js';
 import { notifyRun, osascriptNotifier, type Notifier } from './notify.js';
 
@@ -102,6 +102,8 @@ export interface RunArgs {
   acceptance?: string[];
   budget?: number;
   pipeline?: 'feature' | 'plan-only' | 'review-only';
+  // review-only: force what to review; by default reviewTarget decides.
+  target?: ReviewTarget;
 }
 
 export function createRun(env: Env, args: RunArgs): Run {
@@ -119,8 +121,9 @@ export function createRun(env: Env, args: RunArgs): Run {
   const inPlace = pipeline !== 'feature';
   const current = git(repo, ['branch', '--show-current']);
   const base = args.base ?? (pipeline === 'review-only' ? 'main' : current);
-  if (pipeline === 'review-only' && git(repo, ['rev-list', '--count', `${base}..HEAD`]) === '0') {
-    throw new Error(`Nothing to review: HEAD has no commits beyond ${base}`);
+  const target = pipeline === 'review-only' ? (args.target ?? reviewTarget(repo, base)) : undefined;
+  if (pipeline === 'review-only' && !target) {
+    throw new Error(`Nothing to review: no uncommitted changes and HEAD has no commits beyond ${base}`);
   }
   const runId = env.store.nextRunId();
   const now = env.now().toISOString();
@@ -135,6 +138,7 @@ export function createRun(env: Env, args: RunArgs): Run {
     base,
     branch: inPlace ? current || 'HEAD' : branchName(runId, prompt),
     worktree: inPlace ? repo : worktreePath(env.home, runId),
+    ...(target ? { target } : {}),
     harness_sha: harnessSha(env.harnessRoot),
     status: 'queued',
     current_gate: 'intake',

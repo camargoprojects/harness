@@ -1,0 +1,6 @@
+{
+  "name": "orchestrator",
+  "version": "0.1.0",
+  "description": "Ask for coding work in plain language (review, implement, fix, plan) and the Orchestrator runs it through its gates",
+  "author": { "name": "Lucas Camargo" }
+}

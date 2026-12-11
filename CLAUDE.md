@@ -4,6 +4,11 @@ A personal harness that runs coding tasks through a fixed pipeline of gates
 (intake → plan → execute → verify → review ⇄ fix → deliver → retro) on top of `claude -p`.
 Principle: the strong model plans, the cheap model executes, the code decides.
 
+**Product principle: the developer never types commands.** The two entry points are the panel
+and a natural-language prompt in Claude Code. The `orc` CLI is the engine's internal and automation
+surface (tests, evals, scripts), not the user interface. A new user-facing capability is done only
+when it is reachable from the panel or from a prompt; a CLI-only feature is unfinished.
+
 Where the truth lives (read, don't duplicate here):
 - Progress and next activities: `docs/ROADMAP.md`
 - Decisions and their reasons (D1–D25): the plan file linked at the top of the roadmap
@@ -13,7 +18,7 @@ Where the truth lives (read, don't duplicate here):
 Your agent prompt and the plan you were given take precedence over this file.
 Touch only the files your subtask lists. Never commit, push, or edit the roadmap.
 
-## Commands
+## Commands (for working on the harness itself)
 
 - Install: `npm ci`
 - All tests / one file: `npm test` / `npx vitest run test/engine.test.ts`
@@ -60,6 +65,7 @@ Each one is enforced where noted; if a change needs to break one, stop and ask.
 | `src/server/` | `orc serve`: local API + SSE for the panel (127.0.0.1, host/origin/token checks) |
 | `ui/` | panel (React + Vite + Tailwind); imports only types from `src/`; built to `dist/ui` |
 | `plugins/orchestrator-core/agents/` | agent prompts (planner, executor, reviewer, retro) |
+| `plugins/orchestrator/` | the developer's entry: a model-invoked skill that turns a plain request into `orc ask`; never loaded in gate sessions |
 | `flavors/<id>/` | `flavor.yaml`, rubric, plugin manifest |
 | `evals/` | fixture repos and golden tasks |
 

@@ -200,6 +200,10 @@ export const ApprovalSchema = z.object({
   at: isoDate,
 });
 
+// commits: base...HEAD. worktree: from the merge-base with base to the files on disk, uncommitted and new files included.
+export const ReviewTargetSchema = z.enum(['commits', 'worktree']);
+export type ReviewTarget = z.infer<typeof ReviewTargetSchema>;
+
 export const RunSchema = z.object({
   run_id: nonEmpty,
   intent: nonEmpty,
@@ -216,6 +220,8 @@ export const RunSchema = z.object({
   base: nonEmpty,
   branch: nonEmpty,
   worktree: nonEmpty,
+  // What a review-only run looks at; absent means "commits".
+  target: ReviewTargetSchema.optional(),
   harness_sha: nonEmpty.optional(),
   claude_code_version: nonEmpty.optional(),
   status: RunStatusSchema,

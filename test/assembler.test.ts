@@ -210,3 +210,27 @@ describe('interactive skills of orchestrator-core', () => {
     expect(existsSync(join(pluginDir, 'agents', `${agent}.md`))).toBe(true);
   });
 });
+
+describe('developer plugin (natural-language entry)', () => {
+  const pluginDir = fileURLToPath(new URL('../plugins/orchestrator/', import.meta.url));
+  const text = readFileSync(join(pluginDir, 'skills', 'harness', 'SKILL.md'), 'utf8');
+  const front = parse(/^---\n([\s\S]*?)\n---/.exec(text)![1]!) as Record<string, unknown>;
+
+  it('is picked by the model from plain requests and drives the harness CLI from this checkout', () => {
+    expect(front['disable-model-invocation']).toBeUndefined();
+    expect(String(front.description)).toContain('preciso de uma revisão de código');
+    expect(text).toContain('node "${CLAUDE_PLUGIN_ROOT}/../../dist/cli/index.js"');
+    const pkg = JSON.parse(readFileSync(join(pluginDir, '../../package.json'), 'utf8')) as { bin: { orc: string } };
+    expect(pkg.bin.orc).toBe('dist/cli/index.js');
+    // Each run spends quota: the skill always asks before starting one.
+    expect(text).toContain('never skip the confirmation');
+  });
+
+  it('never reaches a gate session: a gate that sees it fails the isolation check', () => {
+    const init = { sessionId: 's', model: 'm', tools: [], mcpServers: [], plugins: ['orchestrator-core', 'orchestrator'], skills: ['orchestrator:harness'] };
+    expect(isolationViolations(init, { tools: [], mcpServers: [], plugins: ['orchestrator-core'], personalSkills: [] })).toEqual([
+      'unexpected plugin: orchestrator',
+      'skill from unexpected plugin: orchestrator:harness',
+    ]);
+  });
+});

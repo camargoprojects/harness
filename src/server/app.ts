@@ -16,9 +16,10 @@ import {
   type Env,
   type RunArgs,
 } from '../cli/commands.js';
+import { proposeRequest } from '../cli/intent.js';
 import { RequestSchema, type Run } from '../config/schemas.js';
 import { loadPipeline } from '../maestro/pipeline.js';
-import { branchDiff } from '../maestro/workspace.js';
+import { branchDiff, worktreeDiff } from '../maestro/workspace.js';
 import { costSummary } from './costs.js';
 
 export interface ServerDeps {
@@ -47,6 +48,11 @@ const NewRunSchema = z.object({
   mode: z.enum(['quick', 'standard', 'full']).optional(),
   acceptance: z.array(z.string().min(1)).default([]),
   budget: z.number().positive().optional(),
+  target: z.enum(['commits', 'worktree']).optional(),
+});
+const IntentSchema = z.object({
+  prompt: z.string().trim().min(1),
+  pipeline: z.enum(['feature', 'plan-only', 'review-only']).optional(),
 });
 const NoteSchema = z.object({ note: z.string().optional() });
 const GuideSchema = z.object({ text: z.string().trim().min(1) });
@@ -155,7 +161,9 @@ export function createApp(deps: ServerDeps): Hono {
     const run = loadRun(c);
     if (!run) return c.json({ error: 'run not found' }, 404);
     try {
-      return c.json(branchDiff(run.repo, run.base, run.branch, MAX_DIFF_BYTES));
+      return c.json(
+        run.target === 'worktree' ? worktreeDiff(run.repo, run.base, MAX_DIFF_BYTES) : branchDiff(run.repo, run.base, run.branch, MAX_DIFF_BYTES),
+      );
     } catch (error) {
       return fail(c, error);
     }
@@ -213,6 +221,18 @@ export function createApp(deps: ServerDeps): Hono {
     return c.json(view(env.store.load(run.run_id)), 202);
   };
 
+  // What the harness would do with a request typed in the panel; nothing runs until the person confirms.
+  app.post('/api/intent', async (c) => {
+    const input = await body(c, IntentSchema);
+    if (input instanceof Response) return input;
+    if (!deps.defaultRepo) return c.json({ error: 'No repository: start the panel with `orc serve --repo <path>`.' }, 400);
+    try {
+      return c.json(proposeRequest(env, { prompt: input.prompt, repo: deps.defaultRepo, ...(input.pipeline ? { pipeline: input.pipeline } : {}) }));
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
   app.post('/api/runs', async (c) => {
     const input = await body(c, NewRunSchema);
     if (input instanceof Response) return input;
@@ -229,6 +249,7 @@ export function createApp(deps: ServerDeps): Hono {
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.budget ? { budget: input.budget } : {}),
         ...(input.acceptance.length ? { acceptance: input.acceptance } : {}),
+        ...(input.target ? { target: input.target } : {}),
       };
       return startIfFree(c, createRun(env, args));
     } catch (error) {

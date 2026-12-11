@@ -1,9 +1,11 @@
 # Roadmap do Orchestrator
 
 Acompanhamento da execução. As decisões e o porquê de cada escolha estão no plano completo:
-`~/.claude/plans/linear-crafting-salamander-of-08f35bd6-6236-4c11-9d4c-43640f39f409.md` (decisões D1–D25).
+`~/.claude/plans/orchestrator-decisions.md` (decisões D1–D25).
 
 **Legenda:** `[x]` feito · `[~]` parcial · `[ ]` pendente · `[!]` bloqueado (ver "Pendências do usuário")
+
+**Princípio de produto:** o dev não executa comandos. Ele usa o harness pelo painel ou por um pedido em linguagem natural no Claude Code. O CLI `orc` é o motor por baixo (testes, evals, automação), não a interface. Uma capacidade só está pronta quando dá para usá-la pelo painel ou por prompt.
 
 **Regra de trabalho:** cada atividade é pequena (30 min a 2 h) e termina com testes, lint e typecheck verdes. Este arquivo é atualizado ao fim de cada issue.
 
@@ -15,10 +17,20 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 |---|---|---|---|
 | U1 | `claude update` (mínimo 2.1.293) | Opus 5.5 no plan, advisor (M1-04), `orc doctor` verde | [x] (2.1.341) |
 | U2 | `brew install gh gitleaks` + `gh auth login` | Entrega por PR, check de segredos, `orc review --pr N` | [ ] |
-| U3 | `sudo chown -R 501:20 ~/.npm` | `npm ci` no worktree sem cache temporário; `npx eslint` no review-only | [~] (ainda há pastas root em `~/.npm/_cacache`) |
+| U3 | `sudo chown -R $(id -u):$(id -g) ~/.npm` | `npm ci` no worktree sem cache temporário; `npx eslint` no review-only | [~] (ainda há pastas root em `~/.npm/_cacache`, ex.: `index-v5/ee`) |
 | U4 | Identidade do git (`~/.gitconfig` ainda com user.name "Seu Nome"; o 1º commit usou "Lucas Camargo" só na chamada) | Commits | [~] |
 | U5 | Aprovar o M1 (ordem abaixo) | Início do M1 | [x] |
 | U6 | OK para os runs reais das golden tasks (M2-11) | Primeiro relatório de evals | [x] |
+
+---
+
+## Próximos passos (combinado em 2026-12-11)
+
+1. Usuário: U2, U3 e U4 (uma vez).
+2. Uso diário sem comandos (M2-15): painel abrindo sozinho, build automático na primeira vez, "revisar e depois corrigir" pelo chat, aprovação pelo chat validada.
+3. Medir a meta de economia: run real até o PR, 3 tarefas de baseline, custo do chat numa sessão interativa (fecha M0/M1).
+4. Em paralelo, as correções pequenas do M2-14 (seta de gate pulado, motivos em pt-BR, arquivar runs antigos).
+5. Depois: o resto do M2-14 e o M3, este só depois de algumas semanas de uso real.
 
 ---
 
@@ -58,12 +70,12 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 - [x] Skills manuais: `/new-gate`, `/new-check-parser`, `/close-issue`
 - [x] Garantias: `test/architecture.test.ts`, deny em `.claude/settings.json`, hook `Stop` (`scripts/stop-check.mjs`) que não roda dentro de gates (`ORCHESTRATOR_GATE=1`)
 
-### Para fechar o M0 (depois de U1 e U2)
-- [ ] Primeiro commit do repositório (branch `m0`)
-- [ ] Rodar `orc doctor` e confirmar tudo OK
-- [ ] Run real com o plan em `claude-opus-5-5` e o check de segredos ativo
-- [ ] Run real num repo com remote: PR aberto e reexecução sem PR duplicado
-- [ ] Reavaliar o Sonnet 5.5 como planner (no 2.1.148 mandou saída estruturada vazia)
+### Para fechar o M0 (U1 feito; o resto depende de U2)
+- [x] Primeiro commit do repositório (`f158167`, na `main`)
+- [ ] Rodar `orc doctor` e confirmar tudo OK (U2)
+- [ ] Run real com o plan em `claude-opus-5-5` e o check de segredos ativo (U2 para o gitleaks)
+- [ ] Run real num repo com remote: PR aberto e reexecução sem PR duplicado (U2)
+- [ ] Reavaliar o Sonnet 5.5 como planner (no 2.1.148 mandou saída estruturada vazia; desbloqueado, `claude` agora é 2.1.341)
 - [ ] Registrar 3 tarefas de baseline (`orc baseline`) e rodar `orc report`
 
 ---
@@ -137,7 +149,7 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 - [x] `advisors` na config (padrão: execute → Opus 5.5; `advisors: {}` desliga), `--advisor` passado ao `claude -p`
 - [x] Por gate no `run.json`: consultas (`server_tool_use` "advisor") e parcela do custo (`modelUsage` do resultado); aparece no `orc status`
 - [x] Testes (assembler e ponta a ponta com sessão simulada)
-- [!] Teste real com advisor (depende de U1: claude ≥ 2.1.293). Com o 2.1.148 atual, use `advisors: {}` no `config.yaml` para runs reais
+- [ ] Teste real com advisor (desbloqueado: U1 feito, `claude` 2.1.341)
 
 ### Para fechar o M1 [x]
 - [x] Runs reais em 2026-12-10 (claude 2.1.148; plan/execute Haiku 5.5, review/fix Sonnet 5.5, sem advisor), tarefa `node-api-health`. Gasto total ~US$ 0,21
@@ -148,8 +160,8 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 - [x] Problemas do harness achados e corrigidos (com testes):
   - Executor Haiku omitia `blocked_reason`/`files_changed` depois de um `summary` longo (5 tentativas de StructuredOutput, run pausado). `summary` passou a ser o último campo e o prompt exige os quatro campos. A sessão já contaminada não se recupera com `resume`; um run novo passou
   - Relatório do review-only dava "changes requested" quando o check nem rodou (dependências ausentes). Agora: "inconclusive" + seção "Checks that could not run"
-- [!] Ambiente: ainda há pastas com dono root em `~/.npm/_cacache` (ex.: `index-v5/ee`); `npx eslint` falha com EACCES. Corrigir com `sudo chown -R $(id -u):$(id -g) ~/.npm`
-- [ ] Atualizar o plano (D-decisões) se o usuário quiser registrar os números
+- [!] Ambiente: `npx eslint` falha com EACCES por pastas root em `~/.npm` (ver U3)
+- [ ] Opcional: registrar os números em `~/.claude/plans/orchestrator-decisions.md` se o usuário quiser
 
 ---
 
@@ -244,7 +256,7 @@ O M2-12 entregou a direção C escura com a aba Grafo. Estes itens ficaram de fo
 **Fluxo de trabalho**
 - [ ] Aprovar o plano dentro da tela do run (faixa no topo quando o run pausa), sem ir para Aprovações; mostrar o plano ao lado da decisão
 - [ ] Clicar num gate abre um painel lateral com o detalhe (artefatos, chamadas de ferramenta com resultado, tokens de contexto) em vez de trocar de página; a página de gate ainda é o layout antigo só com as cores novas
-- [ ] Novo pedido: escolher o repositório entre os já usados, sem reiniciar o `orc serve`; área "avançado" recolhida com critérios de aceite, base e orçamento para quem quiser
+- [ ] Novo pedido: escolher o repositório entre os já usados, sem reiniciar o `orc serve`; critérios de aceite, base e orçamento na área "Avançado" (que já existe para o modo, M2-15)
 - [ ] Lista de runs: busca, filtro por status e agrupamento ("precisa de você", "rodando", "recentes")
 - [ ] Atualização ao vivo da lista por SSE em vez de polling a cada 3s; rolagem automática da atividade enquanto o run roda
 
@@ -264,6 +276,21 @@ O M2-12 entregou a direção C escura com a aba Grafo. Estes itens ficaram de fo
 - [ ] Responsividade abaixo de 1280px (hoje as colunas empilham sem cuidado) e checagem de contraste do tema claro
 - [ ] Atalhos de teclado (próximo/anterior run, trocar aba)
 - [ ] Script de capturas do painel no repositório (Chrome headless via CDP, sem dependência nova) para comparar o visual antes e depois de cada mudança
+
+### M2-15 — Uso sem comandos (painel + linguagem natural)
+Hoje boa parte do harness só é alcançável por `orc <comando>`. Meta: o dev instala uma vez e daí em diante só conversa ou clica.
+
+- [x] Pedido em linguagem natural no Claude Code: plugin `orchestrator` (skill `harness`, acionada pelo modelo em todo pedido de trabalho de código; perguntas continuam com o Claude normal) roda `orc ask`, confirma em uma linha, roda em background e resume o resultado em pt-BR. Tipo do pedido por regras em código (`classifyIntent`, sem LLM antes do run; no chat o modelo pode passar `--pipeline`). Validado com run real 0015: "preciso de uma revisão de código" → skill acionada sozinha → confirmação → review de mudanças não commitadas (2 achados major corretos: rota sem tratamento de erro e sem teste) → oferta de corrigir. Custo: run US$ 0,056 + dois turnos de chat Sonnet US$ 0,34 (o chat pesa mais que o run; avaliar uma skill mais enxuta)
+- [~] Aprovações e orientação pelo chat: a skill explica a pausa e roda `approve`/`reject`/`guide`/`draft`/`abort` com confirmação; falta validar num run real
+- [ ] "Revisar e depois corrigir" pelo chat: o "corrige" depois de uma revisão leva os achados do `review.json` direto ao executor (hoje vira um pedido genérico de implementação)
+- [ ] Medir o custo do chat numa sessão interativa real (os US$ 0,34 do teste vieram de sessões `-p` novas, que pagam o contexto inteiro); se continuar alto, enxugar a skill
+- [x] Revisão de mudanças não commitadas: o review-only olha commits da branch + não commitado + arquivos novos juntos (`target: worktree`, do merge-base até o disco), sem tocar no índice; "Nada para revisar" só quando não há nenhum dos dois
+- [x] Painel com caixa única: o pedido em texto vira o cartão "Entendi" (tipo trocável num clique, alvo, arquivos/linhas, etapas, "Rodar revisão"); modo só em "Avançado" para implementação. Mockup aprovado (board "Novo pedido em linguagem natural")
+- [ ] Painel sempre disponível sem `orc serve` manual (iniciado pelo plugin ao abrir o Claude Code ou por um LaunchAgent do macOS), com o repositório escolhido na própria tela
+- [ ] Ações que hoje só existem no CLI levadas ao painel: lições (aprovar/aposentar), retomar, limpar worktrees, evals e baseline
+- [ ] `orc doctor` como checklist no painel (o que falta instalar e como resolver), em vez de saída de terminal
+- [~] Instalação em um passo: `.claude-plugin/marketplace.json` na raiz; marketplace de caminho local carrega o plugin no lugar, então a skill acha o motor em `${CLAUDE_PLUGIN_ROOT}/../../dist`. Instalar em escopo de usuário (em escopo de projeto o plugin entraria nas sessões de gate e a checagem de isolamento falharia). Falta o build automático na primeira vez
+- [ ] Notificação do macOS abre direto a aprovação no painel
 
 ## M2 a M4 (resumo)
 
@@ -300,3 +327,6 @@ Cada milestone é detalhado em atividades pequenas, como o M1 acima, ao fim do a
 | 2026-12-10 | M2-13: correções aplicadas; 2ª rodada 6/6, US$ 0,86; investigação do plan e do advisor registrada |
 | 2026-12-10 | M2-12: direção C escura + aba Grafo escolhida e implementada (tokens, 6 telas, diff com achados, grafo vertical); validada com o run real 0014 (quick, US$ 0,10) |
 | 2026-12-10 | M2-14 aberto: follow-ups de evolução do painel |
+| 2026-12-10 | Princípio de produto registrado (sem comandos: painel ou linguagem natural); M2-15 aberto |
+| 2026-12-11 | M2-15 fatia 1: `orc ask` + plugin `orchestrator` (pedido em linguagem natural no chat), review de mudanças não commitadas, `POST /api/intent`; decisões D1–D25 movidas para `~/.claude/plans/orchestrator-decisions.md` |
+| 2026-12-11 | Painel com caixa única e cartão "Entendi"; run real 0015 pelo chat (revisão de mudanças não commitadas); faxina do roadmap e próximos passos combinados |

@@ -10,6 +10,7 @@ import {
   type Finding,
   type PlanOutput,
   type Review,
+  type ReviewTarget,
   type ReviewOutput,
   type Verify,
 } from '../config/schemas.js';
@@ -83,6 +84,7 @@ export function reviewPrompt(args: {
   criteria: Criterion[];
   verify: Verify;
   diff: string;
+  target?: ReviewTarget;
   rubric: string;
 }): string {
   const diff =
@@ -106,7 +108,7 @@ export function reviewPrompt(args: {
     args.rubric.trim(),
     '```',
     '',
-    '## Diff against the base branch',
+    args.target === 'worktree' ? '## Changes against the base branch (commits and uncommitted files on disk)' : '## Diff against the base branch',
     '```diff',
     diff,
     '```',
@@ -120,10 +122,11 @@ export function reviewGate(deps: GateDeps): GateHandler {
     const criteria = acceptanceCriteria(store, run.run_id, request.acceptance);
     const verify = parseArtifact(VerifySchema, store.readArtifact(run.run_id, 'verify.json'), 'verify.json');
     const rubric = readFileSync(join(deps.flavor.dir, deps.flavor.review.rubric), 'utf8');
-    const changed = changedFiles(run.worktree, run.base);
+    const target = run.target ?? 'commits';
+    const changed = changedFiles(run.worktree, run.base, target);
 
     // D21, second moment: the real diff decides how deep the review goes; mode and depth only go up.
-    const depth = reviewDepth(run, diffStats(run.worktree, run.base));
+    const depth = reviewDepth(run, diffStats(run.worktree, run.base, target));
     run.review_depth = depth;
     const mode = raisedMode(run.mode, depth.depth);
     if (mode !== run.mode) {
@@ -137,7 +140,7 @@ export function reviewGate(deps: GateDeps): GateHandler {
     const call = await callClaude(ctx, deps, {
       gate: 'review',
       ...(depth.depth === 'deep' ? { model: deps.config.review_deep_model } : {}),
-      prompt: reviewPrompt({ request: request.prompt, criteria, verify, diff: diffAgainstBase(run.worktree, run.base), rubric }),
+      prompt: reviewPrompt({ request: request.prompt, criteria, verify, diff: diffAgainstBase(run.worktree, run.base, target), target, rubric }),
       jsonSchema: toJsonSchema(ReviewOutputSchema),
       files: changed,
     });

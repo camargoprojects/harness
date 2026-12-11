@@ -1,0 +1,14 @@
+{
+  "name": "orchestrator-local",
+  "owner": {
+    "name": "Lucas Camargo"
+  },
+  "description": "Orchestrator harness, loaded in place from this checkout",
+  "plugins": [
+    {
+      "name": "orchestrator",
+      "source": "./plugins/orchestrator",
+      "description": "Ask for coding work in plain language; the Orchestrator runs it through its gates"
+    }
+  ]
+}

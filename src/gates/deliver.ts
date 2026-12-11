@@ -91,7 +91,8 @@ export function reviewReport(run: Run, verify?: Verify, review?: Review, discard
     !review?.findings.some((f) => f.severity === 'blocker' || f.severity === 'major') &&
     !!review?.criteria_coverage.every((c) => c.status === 'covered');
   const verdict = pass ? 'pass' : errored.length && otherwiseClean ? 'inconclusive (some checks could not run)' : 'changes requested';
-  const lines = ['# Review report', '', `Base \`${run.base}\`, branch \`${run.branch}\`, flavor ${run.flavor}.`, ''];
+  const scope = run.target === 'worktree' ? ' (working tree: commits and uncommitted changes)' : '';
+  const lines = ['# Review report', '', `Base \`${run.base}\`, branch \`${run.branch}\`${scope}, flavor ${run.flavor}.`, ''];
   lines.push(`**Verdict: ${verdict}**`, '');
   if (verify) lines.push('## Checks', ...verify.checks.map((c) => `- ${c.id}: ${c.status}`), '');
   if (errored.length) {

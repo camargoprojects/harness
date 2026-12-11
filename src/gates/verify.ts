@@ -25,7 +25,7 @@ export function verifyGate(deps: GateDeps): GateHandler {
     for (const check of deps.flavor.checks) {
       checks.push(await runCheck(check, run.worktree));
     }
-    const tests_modified = modifiedExistingTests(run.worktree, run.base, deps.flavor.test_globs);
+    const tests_modified = modifiedExistingTests(run.worktree, run.base, deps.flavor.test_globs, run.target);
     const verify = parseArtifact(
       VerifySchema,
       {

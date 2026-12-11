@@ -219,6 +219,27 @@ describe('panel server', () => {
     expect((await call(app, '/api/runs/9999/diff')).status).toBe(404);
   });
 
+  it('turns a typed request into a proposal and starts the confirmed review of uncommitted work', async () => {
+    const started: string[] = [];
+    const driveFn = async (_env: Env, runId: string) => (started.push(runId), env.store.load(runId));
+    expect((await post(appWith(), '/api/intent', { prompt: 'preciso de uma revisão de código' })).status).toBe(400);
+    const app = appWith({ driveFn, defaultRepo: repo });
+    expect((await post(app, '/api/intent', { prompt: '' })).status).toBe(400);
+    expect((await app.request(`http://${HOST}/api/intent`, { method: 'POST', headers: { host: HOST } })).status).toBe(401);
+
+    writeFileSync(join(repo, 'README.md'), '# app\n\nUncommitted.\n');
+    const proposal = (await (await post(app, '/api/intent', { prompt: 'preciso de uma revisão de código' })).json()) as Record<string, unknown>;
+    expect(proposal).toMatchObject({ pipeline: 'review-only', target: 'worktree', ready: true });
+    expect(started).toEqual([]);
+
+    const response = await post(app, '/api/runs', { prompt: 'preciso de uma revisão de código', pipeline: 'review-only', target: 'worktree' });
+    expect(response.status).toBe(202);
+    const run = env.store.load(started[0]!);
+    expect(run.target).toBe('worktree');
+    const { diff } = (await (await call(app, `/api/runs/${run.run_id}/diff`)).json()) as { diff: string };
+    expect(diff).toContain('+Uncommitted.');
+  });
+
   it('cuts a diff larger than the limit instead of failing', () => {
     writeFileSync(join(repo, 'big.txt'), 'x'.repeat(5000));
     execFileSync('git', ['checkout', '-q', '-b', 'big'], { cwd: repo });

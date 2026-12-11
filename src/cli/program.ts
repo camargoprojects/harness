@@ -20,6 +20,7 @@ import {
   type Env,
 } from './commands.js';
 import type { Run } from '../config/schemas.js';
+import { PIPELINES, proposeRequest, type PipelineId } from './intent.js';
 import { DEFAULT_PORT, startServer } from '../server/index.js';
 import { evalReport, runEval } from '../evals/run-eval.js';
 import { approveLesson, listLessons, retireLesson, type Lesson } from '../lessons/lessons.js';
@@ -112,6 +113,33 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
       const e = env();
       const run = createRun(e, { ...opts, ...(prompt ? { prompt } : {}), pipeline: 'review-only' });
       deps.print(`Run ${run.run_id} criado (review de ${run.branch} contra ${run.base}).`);
+      printDelivery(e, await drive(e, run.run_id));
+    });
+
+  // The natural-language entry point: the Claude Code skill runs this for the developer, who never types it.
+  program
+    .command('ask')
+    .description('Read a natural-language request, propose what to do and, with --yes, run it')
+    .argument('<request>', 'what the developer asked for, verbatim')
+    .option('--repo <path>', 'git repository (default: current directory)')
+    .addOption(new Option('--pipeline <id>', 'override the type read from the request').choices(PIPELINES))
+    .option('--json', 'print the proposal as JSON')
+    .option('--yes', 'start the run after the person confirmed the proposal')
+    .action(async (request: string, opts: { repo?: string; pipeline?: PipelineId; json?: boolean; yes?: boolean }) => {
+      const e = env();
+      const proposal = proposeRequest(e, { prompt: request, repo: opts.repo ?? process.cwd(), ...(opts.pipeline ? { pipeline: opts.pipeline } : {}) });
+      if (!opts.yes || !proposal.ready) {
+        deps.print(opts.json ? JSON.stringify(proposal, null, 2) : proposal.summary);
+        if (opts.yes) process.exitCode = 1;
+        return;
+      }
+      const run = createRun(e, {
+        repo: proposal.repo,
+        prompt: request,
+        pipeline: proposal.pipeline,
+        ...(proposal.target ? { target: proposal.target } : {}),
+      });
+      deps.print(`Run ${run.run_id} criado: ${proposal.summary}`);
       printDelivery(e, await drive(e, run.run_id));
     });
 

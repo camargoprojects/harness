@@ -1,4 +1,5 @@
-import type { GateId, OrcEvent, Run } from '../../src/config/schemas.js';
+import type { PipelineId, Proposal } from '../../src/cli/intent.js';
+import type { GateId, OrcEvent, ReviewTarget, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { CostSummary } from '../../src/server/costs.js';
 
@@ -18,7 +19,8 @@ export interface BranchDiff {
 export interface NewRun {
   prompt?: string;
   repo?: string;
-  pipeline: 'feature' | 'plan-only' | 'review-only';
+  pipeline: PipelineId;
+  target?: ReviewTarget;
   base?: string;
   mode?: 'quick' | 'standard' | 'full';
   acceptance?: string[];
@@ -57,6 +59,7 @@ export const api = {
   pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
   info: () => request<{ repo: string | null }>('/api/info'),
   costs: () => request<CostSummary>('/api/costs'),
+  intent: (body: { prompt: string; pipeline?: PipelineId }) => request<Proposal>('/api/intent', { method: 'POST', body: JSON.stringify(body) }),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>
     request<RunView>(`/api/runs/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) }),

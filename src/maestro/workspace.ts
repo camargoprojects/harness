@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import type { ReviewTarget } from '../config/schemas.js';
 
 export interface GitAuthor {
   name: string;
@@ -59,18 +60,66 @@ export function commitAll(worktree: string, message: string, author: GitAuthor):
   return git(worktree, ['rev-parse', 'HEAD']);
 }
 
-export function diffAgainstBase(worktree: string, base: string): string {
-  return git(worktree, ['diff', `${base}...HEAD`]);
+// The git diff argument for a target. "worktree" diffs the merge-base against the files on disk, so it covers
+// the branch's commits and the uncommitted changes together; new files are added separately (untrackedFiles).
+function diffRange(worktree: string, base: string, target: ReviewTarget): string {
+  return target === 'worktree' ? git(worktree, ['merge-base', base, 'HEAD']) : `${base}...HEAD`;
 }
 
-// Files and added+deleted lines of the run branch against its base (binary files count 0 lines).
-export function diffStats(worktree: string, base: string): { files: string[]; lines: number } {
-  const out = git(worktree, ['diff', '--numstat', `${base}...HEAD`]);
+// New files that git does not ignore. Read only: the index is never touched.
+export function untrackedFiles(worktree: string): string[] {
+  return git(worktree, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+}
+
+export function hasUncommittedChanges(repo: string): boolean {
+  return git(repo, ['status', '--porcelain']) !== '';
+}
+
+// What a review of this checkout should look at: uncommitted work (new files included) together with the
+// branch's commits; otherwise the commits alone; null when there is nothing beyond base.
+export function reviewTarget(repo: string, base: string): ReviewTarget | null {
+  if (hasUncommittedChanges(repo)) return 'worktree';
+  return git(repo, ['rev-list', '--count', `${base}..HEAD`]) === '0' ? null : 'commits';
+}
+
+function readNewFile(worktree: string, file: string): { binary: boolean; lines: string[] } {
+  const content = readFileSync(join(worktree, file));
+  if (content.includes(0)) return { binary: true, lines: [] };
+  const text = content.toString('utf8');
+  const lines = text.split('\n');
+  if (text.endsWith('\n')) lines.pop();
+  return { binary: false, lines: text ? lines : [] };
+}
+
+// A new file as git would print it with `git diff --no-index /dev/null <file>`.
+function newFileDiff(worktree: string, file: string): string {
+  const head = [`diff --git a/${file} b/${file}`, 'new file mode 100644'];
+  const { binary, lines } = readNewFile(worktree, file);
+  if (binary) return [...head, `Binary files /dev/null and b/${file} differ`].join('\n');
+  if (!lines.length) return head.join('\n');
+  return [...head, '--- /dev/null', `+++ b/${file}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
+}
+
+export function diffAgainstBase(worktree: string, base: string, target: ReviewTarget = 'commits'): string {
+  const tracked = git(worktree, ['diff', '--no-color', '--no-ext-diff', diffRange(worktree, base, target)]);
+  if (target === 'commits') return tracked;
+  return [tracked, ...untrackedFiles(worktree).map((f) => newFileDiff(worktree, f))].filter(Boolean).join('\n');
+}
+
+// Files and added+deleted lines of the change against its base (binary files count 0 lines).
+export function diffStats(worktree: string, base: string, target: ReviewTarget = 'commits'): { files: string[]; lines: number } {
+  const out = git(worktree, ['diff', '--numstat', diffRange(worktree, base, target)]);
   const rows = out ? out.split('\n').map((line) => line.split('\t')) : [];
-  return {
+  const stats = {
     files: rows.map((cols) => cols[2] ?? ''),
     lines: rows.reduce((sum, [added = '0', deleted = '0']) => sum + (Number(added) || 0) + (Number(deleted) || 0), 0),
   };
+  if (target === 'commits') return stats;
+  for (const file of untrackedFiles(worktree)) {
+    stats.files.push(file);
+    stats.lines += readNewFile(worktree, file).lines.length;
+  }
+  return stats;
 }
 
 // The run branch against its base, for the panel; read from the repository, so it works after the worktree is gone.
@@ -91,9 +140,16 @@ export function branchDiff(repo: string, base: string, branch: string, maxBytes:
   }
 }
 
-export function changedFiles(worktree: string, base: string): string[] {
-  const out = git(worktree, ['diff', '--name-only', `${base}...HEAD`]);
-  return out ? out.split('\n') : [];
+// The uncommitted variant of branchDiff, for review-only runs of the working tree.
+export function worktreeDiff(repo: string, base: string, maxBytes: number): { diff: string; truncated: boolean } {
+  const diff = diffAgainstBase(repo, base, 'worktree');
+  return diff.length > maxBytes ? { diff: diff.slice(0, maxBytes), truncated: true } : { diff, truncated: false };
+}
+
+export function changedFiles(worktree: string, base: string, target: ReviewTarget = 'commits'): string[] {
+  const out = git(worktree, ['diff', '--name-only', diffRange(worktree, base, target)]);
+  const files = out ? out.split('\n') : [];
+  return target === 'worktree' ? [...files, ...untrackedFiles(worktree)] : files;
 }
 
 function isAlive(pid: number): boolean {

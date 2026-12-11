@@ -559,6 +559,40 @@ describe('pipeline end to end (simulated Claude, real git and checks)', () => {
       expect(clean(e)).toEqual([]);
       expect(existsSync(join(repo, 'package.json'))).toBe(true);
     });
+
+    it('reviews uncommitted and new files together with the branch commits, leaving the checkout as it was', async () => {
+      commitOnBranch(BAD);
+      writeFileSync(join(repo, 'src', 'health.js'), GOOD);
+      writeFileSync(join(repo, 'src', 'db.js'), 'export const ping = () => true;\n');
+      const statusBefore = git(repo, ['status', '--porcelain']);
+      const newFileFinding: ReviewOutput = {
+        criteria_coverage: [{ id: 'AC-1', status: 'covered', evidence: 'src/health.js:1' }],
+        findings: [{ ...failReview.findings[0]!, id: 'F-2', severity: 'minor', file: 'src/db.js', quote: 'export const ping' }],
+      };
+      const e = env({ reviewer: () => ({ output: newFileFinding }) });
+      const run = createRun(e, { prompt: 'preciso de uma revisão de código', repo, pipeline: 'review-only', acceptance: ['x'] });
+      expect(run.target).toBe('worktree');
+      const final = await drive(e, run.run_id);
+
+      expect(final.status).toBe('succeeded');
+      const prompt = calls[0]!.options.prompt;
+      expect(prompt).toContain('commits and uncommitted files on disk');
+      expect(prompt).toContain('+export const health = (db) => db.ok ? 200 : 503;');
+      expect(prompt).toContain('+export const ping = () => true;');
+      // The check sees the files on disk, so the uncommitted fix turns it green.
+      expect((e.store.readArtifact(run.run_id, 'verify.json') as { all_green: boolean }).all_green).toBe(true);
+      const review = e.store.readArtifact(run.run_id, 'review.json') as ReviewOutput;
+      expect(review.findings.map((f) => f.id)).toEqual(['F-2']);
+      const report = readFileSync((e.store.readArtifact(run.run_id, 'delivery.json') as { path: string }).path, 'utf8');
+      expect(report).toContain('working tree: commits and uncommitted changes');
+      expect(git(repo, ['status', '--porcelain'])).toBe(statusBefore);
+    });
+
+    it('reviews uncommitted changes on main, where there are no commits beyond the base', () => {
+      writeFileSync(join(repo, 'src', 'app.js'), 'export const x = 1;\n');
+      const e = env({});
+      expect(createRun(e, { repo, pipeline: 'review-only' })).toMatchObject({ base: 'main', branch: 'main', target: 'worktree' });
+    });
   });
 
   it('active lessons that match go into fresh sessions of their gates only, and are logged', async () => {

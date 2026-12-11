@@ -10,6 +10,7 @@ import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls 
 import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
+import { INTENT_OPTIONS, proposalCard } from '../ui/src/lib/intent.js';
 import { gatePath, parseRoute } from '../ui/src/lib/route.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -257,5 +258,29 @@ describe('panel redesign (M2-12)', () => {
     expect(money(0.461)).toBe('US$ 0,461');
     expect(money(1.94, 2)).toBe('US$ 1,94');
     expect(shortModel('claude-sonnet-5-5')).toBe('sonnet 5.5');
+  });
+});
+
+describe('new request card (M2-15)', () => {
+  const base = { reason: 'pede uma revisão', ready: true, summary: 's', repo: '/r', base: 'main', branch: 'feat', commits: 2, files: 4, lines: 128 };
+
+  it('shows the size of a working-tree review and what it includes', () => {
+    const card = proposalCard({ ...base, pipeline: 'review-only', target: 'worktree' });
+    expect(card).toMatchObject({ headline: 'Entendi: revisão de código', runLabel: 'Rodar revisão', footnote: 'Nada no seu código é alterado' });
+    expect(card.facts).toEqual([
+      { label: 'Arquivos', value: '4' },
+      { label: 'Linhas alteradas', value: '128' },
+      { label: 'Inclui', value: 'não commitado + 2 commits' },
+    ]);
+    expect(proposalCard({ ...base, commits: 1, pipeline: 'review-only', target: 'commits' }).facts[2]!.value).toBe('1 commit');
+  });
+
+  it('describes implementation and plan requests without review facts', () => {
+    const feature = proposalCard({ ...base, pipeline: 'feature', target: null });
+    expect(feature.facts).toEqual([]);
+    expect(feature.steps[0]).toBe('Plano');
+    expect(feature.footnote).toContain('worktree');
+    expect(proposalCard({ ...base, pipeline: 'plan-only', target: null }).runLabel).toBe('Planejar');
+    expect(INTENT_OPTIONS.map((o) => o.id)).toEqual(['review-only', 'feature', 'plan-only']);
   });
 });
