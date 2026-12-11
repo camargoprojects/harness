@@ -8,13 +8,16 @@ import { activity, duration, type GateBlock } from '../ui/src/lib/activity.js';
 import { anchorFindings, parseDiff } from '../ui/src/lib/diff.js';
 import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls } from '../ui/src/lib/events.js';
 import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
+import { projectApprovalCommands, splitRuns, waitingLabel } from '../ui/src/lib/format.js';
+import { approvalReason, parseProjectFile } from '../src/config/project.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
 import { INTENT_OPTIONS, proposalCard } from '../ui/src/lib/intent.js';
 import { gatePath, parseRoute } from '../ui/src/lib/route.js';
-import { composition, contextLine, instructionNote, lessonReason, runContexts } from '../ui/src/lib/context.js';
+import { composition, contextLine, instructionNote, knowledgeReason, knowledgeType, lessonReason, runContexts } from '../ui/src/lib/context.js';
 import { lessonParts, scopeLabel, splitPatterns } from '../ui/src/lib/lessons.js';
 import type { ContextReport } from '../src/gates/llm.js';
+import { checkSummary, checkViews, repoChoices, repoOrigin, shortPath, sinceLabel } from '../ui/src/lib/environment.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const pipeline = (id: string) => parsePipeline(readFileSync(join(root, 'pipelines', `${id}.yaml`), 'utf8'));
@@ -334,6 +337,39 @@ describe('context and memory views (M2-16)', () => {
     expect(contextLine(report({ resumed: true }))).toBe('contexto: sessão retomada (continua a conversa anterior)');
   });
 
+  it('shows product knowledge as its own part of the context, with why each entry was or was not given', () => {
+    const k = (ref: string, decision: 'loaded' | 'other_gate' | 'no_match' | 'not_cited' | 'over_cap', extra = {}) => ({
+      ref,
+      title: ref,
+      type: 'rule' as const,
+      decision,
+      cited: false,
+      globs: [],
+      keywords: [],
+      ...extra,
+    });
+    const withKnowledge = report({
+      parts: { agent: 1400, instructions: 200, lessons: 800, knowledge: 500, prompt: 1600 },
+      knowledge: [k('doacao/R-01', 'loaded', { keywords: ['recibo'] }), k('doacao/R-02', 'loaded'), k('adrs/D-01', 'other_gate')],
+    });
+    expect(composition(withKnowledge).map((p) => [p.key, p.tokens])).toEqual([
+      ['agent', 1400],
+      ['instructions', 200],
+      ['lessons', 800],
+      ['knowledge', 500],
+      ['prompt', 1600],
+      ['claude', 5500],
+    ]);
+    expect(contextLine(withKnowledge)).toBe('contexto: CLAUDE.md · 1 lição · 2 entradas de conhecimento · 10.000 tokens');
+    expect(knowledgeReason(k('a/1', 'loaded', { keywords: ['recibo'] }))).toBe('casou: a palavra “recibo”');
+    expect(knowledgeReason(k('a/1', 'loaded', { cited: true }))).toBe('citada pelo plano');
+    expect(knowledgeReason(k('a/1', 'loaded'))).toBe('sem escopo: vale para toda sessão desta etapa');
+    expect(knowledgeReason(k('a/1', 'not_cited'))).toBe('o plano não citou esta entrada');
+    expect(knowledgeReason(k('a/1', 'other_gate'))).toBe('a base não está ligada a esta etapa');
+    expect(knowledgeReason(k('a/1', 'over_cap'))).toBe('ficou de fora pelo limite de tokens de conhecimento');
+    expect(knowledgeType(k('a/1', 'loaded', { type: 'glossary' }))).toBe('glossário');
+  });
+
   it('reads sessions from context.assembled events and shows them in the gate block of the feed', () => {
     const data = report() as unknown as Record<string, unknown>;
     const events = [
@@ -359,5 +395,81 @@ describe('context and memory views (M2-16)', () => {
     expect(scopeLabel('project', '/Users/x/demo-repo')).toBe('projeto demo-repo');
     expect(scopeLabel('flavor:node', undefined)).toBe('flavor node');
     expect(parseRoute('/memory')).toEqual({ view: 'memory' });
+  });
+});
+
+describe('sidebar: runs that need you', () => {
+  const run = (run_id: string, status: string, pause?: { kind: string; reason: string }, current_gate: string | null = null) =>
+    ({ run_id, status, current_gate, ...(pause ? { pause } : {}) }) as unknown as Parameters<typeof waitingLabel>[0] & { run_id: string };
+
+  it('puts waiting runs first and keeps the order inside each group', () => {
+    const runs = [run('0005', 'succeeded'), run('0004', 'awaiting_human'), run('0003', 'running'), run('0002', 'awaiting_approval'), run('0001', 'failed')];
+    const { waiting, rest } = splitRuns(runs);
+    expect(waiting.map((r) => r.run_id)).toEqual(['0004', '0002']);
+    expect(rest.map((r) => r.run_id)).toEqual(['0005', '0003', '0001']);
+  });
+
+  it('says what the person has to do', () => {
+    expect(waitingLabel(run('1', 'awaiting_approval', { kind: 'approval', reason: 'r' }, 'plan'))).toBe('aprovar o plano');
+    expect(waitingLabel(run('2', 'awaiting_human', { kind: 'escalation', reason: 'r' }, 'execute'))).toBe('escalado em execute');
+    expect(waitingLabel(run('3', 'awaiting_human', { kind: 'blocked', reason: 'r' }, 'plan'))).toBe('bloqueado em plan');
+    expect(waitingLabel(run('4', 'awaiting_human'))).toBe('aguardando você');
+  });
+});
+
+describe('environment and repositories', () => {
+  const now = new Date('2026-12-11T12:00:00Z');
+  const checks = [
+    { name: 'node', ok: true, detail: '24.16.0' },
+    { name: 'gh', ok: false, detail: 'não encontrado', fix: 'brew install gh' },
+    { name: 'gitleaks', ok: false, detail: 'não encontrado', fix: 'brew install gitleaks' },
+  ];
+
+  it('only missing tools that stop runs from passing become a blocking warning', () => {
+    const summary = checkSummary(checks);
+    expect([summary.ok, summary.missing]).toEqual([1, 2]);
+    expect(summary.blocking.map((c) => c.name)).toEqual(['gitleaks']);
+    expect(checkViews([{ name: 'CLAUDE.md', ok: true, detail: '' }])[0]?.section).toBe('repo');
+    expect(checkViews(checks).map((c) => c.name)).toEqual(['gh', 'gitleaks', 'node']);
+  });
+
+  it('a broken knowledge base is a repository item to fix, never a blocker for runs', () => {
+    const broken = { name: 'conhecimento', ok: false, detail: 'ignorado: x', fix: 'corrija em .orchestrator/knowledge' };
+    expect(checkViews([broken])[0]).toMatchObject({ section: 'repo', blocks: '' });
+    expect(checkSummary([broken]).blocking).toEqual([]);
+  });
+
+  it('says where and when each repository was last seen', () => {
+    const base = { path: '/Users/x/dev/api', name: 'api', run_id: null };
+    expect(repoOrigin({ ...base, via: 'session', used_at: '2026-12-11T11:59:30Z' }, now)).toBe('Claude Code · agora');
+    expect(repoOrigin({ ...base, via: 'run', run_id: '0017', used_at: '2026-12-10T09:00:00Z' }, now)).toBe('run 0017 · ontem');
+    expect(sinceLabel('2026-12-11T11:20:00Z', now)).toBe('há 40 min');
+    expect(sinceLabel('2026-12-08T11:00:00Z', now)).toBe('há 3 dias');
+    expect(shortPath('/Users/x/dev/api')).toBe('~/dev/api');
+    expect(shortPath('/tmp/repo')).toBe('/tmp/repo');
+  });
+
+  it('offers the one repository an older server reports instead of breaking the new request page', () => {
+    expect(repoChoices({ repo: '/w/api' }, now)).toEqual([{ path: '/w/api', name: 'api', used_at: now.toISOString(), via: 'session', run_id: null }]);
+    expect(repoChoices({ repo: null }, now)).toEqual([]);
+    const details = [{ path: '/w/b', name: 'b', used_at: '2026-12-11T10:00:00Z', via: 'run' as const, run_id: '0002' }];
+    expect(repoChoices({ repo: '/w/b', details }, now)).toBe(details);
+  });
+
+  it('routes the environment page', () => {
+    expect(parseRoute('/environment')).toEqual({ view: 'environment' });
+  });
+});
+
+describe('project approval label', () => {
+  it('labels lessons committed in the repository', () => {
+    expect(scopeLabel('repo', undefined)).toBe('repositório');
+  });
+
+  it('names the project commands when a run waits at intake', () => {
+    expect(waitingLabel({ status: 'awaiting_approval', current_gate: 'intake', pause: { kind: 'approval', reason: 'x' } })).toBe('aprovar comandos do projeto');
+    const reason = approvalReason(parseProjectFile('commands:\n  build: [npm, run, build]\nchecks:\n  - {id: e2e, run: [npm, run, e2e], parser: exit-code}\n'));
+    expect(projectApprovalCommands({ current_gate: 'intake', pause: { kind: 'approval', reason } })).toEqual(['build: npm run build', 'check e2e: npm run e2e']);
+    expect(projectApprovalCommands({ current_gate: 'execute', pause: { kind: 'approval', reason } })).toBeNull();
   });
 });

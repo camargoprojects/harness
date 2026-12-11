@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PROJECT_FILE, parseProjectFile, projectState, readProjectFile } from '../config/project.js';
 import { estimateTokens } from '../lessons/lessons.js';
+import { KNOWLEDGE_DIR, knowledgeCatalog } from '../knowledge/knowledge.js';
 
 export const MIN_CLAUDE_VERSION = '2.1.293';
 export const MIN_NODE_MAJOR = 24;
@@ -91,7 +93,7 @@ export async function runChecks(run: RunCommand, nodeVersion: string, repo?: str
     await checkClaude(run),
     await checkGh(run),
     await checkGitleaks(run),
-    ...(repo ? [checkClaudeMd(repo)] : []),
+    ...(repo ? [checkClaudeMd(repo), checkProjectFile(repo), ...checkKnowledge(repo)] : []),
   ];
 }
 
@@ -112,6 +114,36 @@ export function checkClaudeMd(repo: string): CheckResult {
   const ok = tokens <= CLAUDE_MD_MAX_TOKENS && !tooLong.length;
   const detail = `${found.join(' + ')}: ~${tokens} tokens (máx. ${CLAUDE_MD_MAX_TOKENS})${tooLong.length ? `; acima de ${CLAUDE_MD_MAX_LINES} linhas: ${tooLong.join(', ')}` : ''}${imports ? '; tem @imports (não medidos)' : ''}`;
   return { name: 'CLAUDE.md', ok, detail, ...(ok ? {} : { fix: 'mova regras para .claude/rules/ com paths:, skills ou hooks' }) };
+}
+
+// Informational unless the file is broken: a repository works without adopting the harness.
+export function checkProjectFile(repo: string): CheckResult {
+  const state = projectState(repo);
+  if (state === 'absent') return { name: '.orchestrator', ok: true, detail: 'não adotado' };
+  try {
+    parseProjectFile(readProjectFile(repo, 'HEAD')!.text);
+  } catch (error) {
+    const message = error instanceof Error ? error.message.split('\n')[0]! : String(error);
+    return { name: '.orchestrator', ok: false, detail: message.slice(0, 160), fix: `corrija ${PROJECT_FILE}` };
+  }
+  return { name: '.orchestrator', ok: true, detail: state === 'committed' ? 'commitado no repositório' : 'só nesta máquina (fora do git)' };
+}
+
+// Only for repositories that keep a knowledge base; read from HEAD, like a run reads it from its base.
+export function checkKnowledge(repo: string): CheckResult[] {
+  let summary;
+  try {
+    summary = knowledgeCatalog(repo, 'HEAD');
+  } catch {
+    return [];
+  }
+  if (!summary.bases.length && !summary.problems.length) return [];
+  const entries = summary.bases.reduce((sum, b) => sum + b.entries, 0);
+  const counts = `${summary.bases.length} base(s), ${summary.bases.filter((b) => b.default).length} no padrão, ${entries} entradas`;
+  if (!summary.problems.length) return [{ name: 'conhecimento', ok: true, detail: counts }];
+  const [first] = summary.problems;
+  const more = summary.problems.length > 1 ? ` (e mais ${summary.problems.length - 1})` : '';
+  return [{ name: 'conhecimento', ok: false, detail: `${counts}; ignorado: ${first!.path}: ${first!.reason}${more}`.slice(0, 240), fix: `corrija em ${KNOWLEDGE_DIR}` }];
 }
 
 export function formatReport(results: CheckResult[]): string {

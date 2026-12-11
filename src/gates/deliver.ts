@@ -100,6 +100,7 @@ export function reviewReport(run: Run, verify?: Verify, review?: Review, discard
     lines.push(...errored.map((c) => `- ${c.id} (\`${c.command}\`): ${(c.failures[0]?.message ?? '').split('\n')[0]!.slice(0, 160)}`), '');
   }
   if (verify?.tests_modified.length) lines.push('## Existing tests modified', ...verify.tests_modified.map((t) => `- ${t}`), '');
+  if (verify?.project_modified?.length) lines.push('## Project harness settings changed (.orchestrator/)', ...verify.project_modified.map((t) => `- ${t}`), '');
   if (review?.criteria_coverage.length) {
     lines.push('## Acceptance criteria', ...review.criteria_coverage.map((c) => `- [${c.status === 'covered' ? 'x' : ' '}] ${c.id}${c.evidence ? ` (${c.evidence})` : ''}`), '');
   }

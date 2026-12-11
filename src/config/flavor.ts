@@ -2,17 +2,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { parseArtifact } from './schemas.js';
+import { CHECK_PARSERS, FlavorCheckSchema as CheckSchema, parseArtifact, type ProjectFile } from './schemas.js';
 
-export const PARSERS = ['eslint-json', 'tsc', 'vitest-json', 'exit-code'] as const;
-
-const CheckSchema = z.object({
-  id: z.string().min(1),
-  // argv form: commands run without a shell, so nothing in them is ever shell-interpreted.
-  run: z.array(z.string().min(1)).min(1),
-  parser: z.enum(PARSERS),
-  required: z.boolean().default(true),
-});
+export const PARSERS = CHECK_PARSERS;
 
 export const FlavorSchema = z.object({
   id: z.string().min(1),
@@ -38,7 +30,8 @@ export const FlavorSchema = z.object({
   models: z.partialRecord(z.enum(['intake', 'plan', 'execute', 'review', 'fix', 'retro']), z.string().min(1)).default({}),
 });
 
-export type Flavor = z.infer<typeof FlavorSchema> & { dir: string };
+// `commands` come from the project's .orchestrator/flavor.yaml, when it has one.
+export type Flavor = z.infer<typeof FlavorSchema> & { dir: string; commands?: ProjectFile['commands'] };
 export type Check = z.infer<typeof CheckSchema>;
 
 export function loadFlavor(dir: string): Flavor {

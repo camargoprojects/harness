@@ -1,24 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join, matchesGlob } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { z } from 'zod';
-import { parseArtifact } from '../config/schemas.js';
+import type { z } from 'zod';
+import { LessonMetaSchema, parseArtifact } from '../config/schemas.js';
+import { git } from '../maestro/workspace.js';
 
-export const LessonMetaSchema = z.object({
-  title: z.string().min(1),
-  // project | flavor:<id> | global
-  scope: z.string().regex(/^(project|global|flavor:[a-z0-9-]+)$/),
-  repo: z.string().optional(),
-  gates: z.array(z.enum(['plan', 'execute', 'review', 'fix'])).min(1),
-  applies_when: z
-    .object({ globs: z.array(z.string()).default([]), keywords: z.array(z.string()).default([]) })
-    .optional(),
-  status: z.enum(['candidate', 'active', 'retired']),
-  retired_reason: z.string().optional(),
-  evidence: z.object({ runs: z.array(z.string()) }).passthrough(),
-  counters: z.object({ loaded: z.int().nonnegative(), helpful: z.int().nonnegative(), harmful: z.int().nonnegative() }),
-  created: z.string(),
-});
+export { LessonMetaSchema };
+
 export type LessonMeta = z.infer<typeof LessonMetaSchema>;
 
 export interface Lesson {
@@ -34,19 +22,50 @@ export const lessonsRoot = (home: string) => join(home, 'lessons');
 const statusDir = (home: string, status: LessonStatus) =>
   join(lessonsRoot(home), status === 'candidate' ? 'candidates' : status);
 
-export function readLesson(path: string): Lesson {
-  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(readFileSync(path, 'utf8'));
+// A Markdown file with YAML frontmatter: the parsed frontmatter and the trimmed body.
+export function splitFrontmatter(path: string, text: string): { data: unknown; body: string } {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`${path}: missing YAML frontmatter`);
-  return {
-    id: basename(path, '.md'),
-    path,
-    meta: parseArtifact(LessonMetaSchema, parse(match[1]!), path),
-    body: match[2]!.trim(),
-  };
+  return { data: parse(match[1]!), body: match[2]!.trim() };
+}
+
+export function parseLesson(path: string, text: string): Lesson {
+  const { data, body } = splitFrontmatter(path, text);
+  return { id: basename(path, '.md'), path, meta: parseArtifact(LessonMetaSchema, data, path), body };
+}
+
+export function readLesson(path: string): Lesson {
+  return parseLesson(path, readFileSync(path, 'utf8'));
+}
+
+export function lessonText(lesson: Pick<Lesson, 'meta' | 'body'>): string {
+  return `---\n${stringify(lesson.meta).trim()}\n---\n${lesson.body}\n`;
 }
 
 function writeLesson(path: string, lesson: Pick<Lesson, 'meta' | 'body'>): void {
-  writeFileSync(path, `---\n${stringify(lesson.meta).trim()}\n---\n${lesson.body}\n`);
+  writeFileSync(path, lessonText(lesson));
+}
+
+export const REPO_LESSONS_DIR = '.orchestrator/lessons';
+
+// Active lessons committed in the repository at `ref`; the developer's checkout is never read, so a
+// lesson changes only through a reviewed commit.
+export function readRepoLessons(repo: string, ref: string): Lesson[] {
+  let names: string;
+  try {
+    names = git(repo, ['ls-tree', '--name-only', `${ref}:${REPO_LESSONS_DIR}`]);
+  } catch {
+    return [];
+  }
+  return names
+    .split('\n')
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => {
+      const path = `${REPO_LESSONS_DIR}/${name}`;
+      return parseLesson(path, git(repo, ['show', `${ref}:${path}`]));
+    })
+    .filter((l) => l.meta.status === 'active')
+    .map((l) => ({ ...l, meta: { ...l.meta, scope: 'repo' } }));
 }
 
 export function listLessons(home: string, status: LessonStatus): Lesson[] {
@@ -58,7 +77,7 @@ export function listLessons(home: string, status: LessonStatus): Lesson[] {
     .map((f) => readLesson(join(dir, f)));
 }
 
-function findLesson(home: string, id: string, from: LessonStatus[]): Lesson {
+export function findLesson(home: string, id: string, from: LessonStatus[]): Lesson {
   for (const status of from) {
     const path = join(statusDir(home, status), `${id}.md`);
     if (existsSync(path)) return readLesson(path);
@@ -100,7 +119,8 @@ export const MAX_LESSON_TOKENS = 1500;
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4);
 
 function inScope(meta: LessonMeta, q: SelectionQuery): boolean {
-  if (meta.scope === 'global') return true;
+  // Repository lessons come only from this run's repository snapshot.
+  if (meta.scope === 'global' || meta.scope === 'repo') return true;
   if (meta.scope === 'project') return meta.repo === q.repo;
   return meta.scope === `flavor:${q.flavorId}`;
 }
@@ -110,8 +130,16 @@ export interface LessonMatch {
   keywords: string[];
 }
 
-function matches(meta: LessonMeta, q: SelectionQuery): LessonMatch {
-  const when = meta.applies_when;
+export interface ScopeRule {
+  globs: string[];
+  keywords: string[];
+}
+
+const matches = (meta: LessonMeta, q: SelectionQuery) => scopeMatches(meta.applies_when, q);
+const matchScore = (meta: LessonMeta, q: SelectionQuery) => scopeScore(meta.applies_when, q);
+
+// Which of a rule's globs match the task's files and which keywords appear in its text.
+export function scopeMatches(when: ScopeRule | undefined, q: Pick<SelectionQuery, 'files' | 'text'>): LessonMatch {
   const text = q.text.toLowerCase();
   const globs = (when?.globs ?? []).flatMap((glob) => {
     const file = q.files.find((f) => matchesGlob(f, glob));
@@ -120,11 +148,10 @@ function matches(meta: LessonMeta, q: SelectionQuery): LessonMatch {
   return { globs, keywords: (when?.keywords ?? []).filter((k) => text.includes(k.toLowerCase())) };
 }
 
-// Lessons with applies_when must match a file or a keyword; ones without it always apply.
-function matchScore(meta: LessonMeta, q: SelectionQuery): number | undefined {
-  const when = meta.applies_when;
+// A rule must match a file or a keyword (files weigh double); an empty rule always applies.
+export function scopeScore(when: ScopeRule | undefined, q: Pick<SelectionQuery, 'files' | 'text'>): number | undefined {
   if (!when || (!when.globs.length && !when.keywords.length)) return 0;
-  const m = matches(meta, q);
+  const m = scopeMatches(when, q);
   return m.globs.length + m.keywords.length > 0 ? 2 * m.globs.length + m.keywords.length : undefined;
 }
 
@@ -182,8 +209,9 @@ export function lessonsSection(lessons: Lesson[]): string {
   return ['## Lessons from earlier runs (follow them)', ...lessons.map(lessonLine)].join('\n\n');
 }
 
+// Repository lessons are committed files: their counters are not written back.
 export function markLoaded(lessons: Lesson[]): void {
-  for (const l of lessons) {
+  for (const l of lessons.filter((x) => x.meta.scope !== 'repo')) {
     writeLesson(l.path, { meta: { ...l.meta, counters: { ...l.meta.counters, loaded: l.meta.counters.loaded + 1 } }, body: l.body });
   }
 }

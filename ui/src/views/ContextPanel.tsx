@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react';
 import type { OrcEvent } from '../../../src/config/schemas.js';
 import { Badge, Empty } from '../components';
-import { composition, instructionNote, lessonReason, runContexts, type GateContext, type Part } from '../lib/context';
+import { composition, instructionNote, knowledgeReason, knowledgeType, lessonReason, runContexts, type GateContext, type Part } from '../lib/context';
 import { shortModel } from '../lib/format';
 
 const PART_COLOR: Record<Part['key'], string> = {
   agent: 'bg-accent-strong',
   instructions: 'bg-warn',
   lessons: 'bg-violet-400',
+  knowledge: 'bg-teal-400',
   prompt: 'bg-sky-500',
   claude: 'bg-line-strong',
 };
@@ -24,11 +25,17 @@ function Section({ title, aside, children }: { title: string; aside: string; chi
   );
 }
 
-function Row({ mark, name, detail, badge, mono = true }: { mark: 'yes' | 'no' | 'lesson'; name: string; detail: string; badge?: ReactNode; mono?: boolean }) {
+function Row({ mark, name, detail, badge, mono = true }: { mark: 'yes' | 'no' | 'lesson' | 'knowledge'; name: string; detail: string; badge?: ReactNode; mono?: boolean }) {
   return (
     <div className="flex items-start gap-2.5">
       <span className="w-3 shrink-0 pt-px text-center text-[12px]">
-        {mark === 'yes' ? <span className="text-good">✓</span> : mark === 'no' ? <span className="text-fg-subtle">–</span> : <span className="inline-block size-2 rounded-xs bg-violet-400" />}
+        {mark === 'yes' ? (
+          <span className="text-good">✓</span>
+        ) : mark === 'no' ? (
+          <span className="text-fg-subtle">–</span>
+        ) : (
+          <span className={`inline-block size-2 rounded-xs ${mark === 'lesson' ? 'bg-violet-400' : 'bg-teal-400'}`} />
+        )}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -45,6 +52,10 @@ function Report({ c }: { c: GateContext }) {
   const parts = composition(c);
   const loaded = c.lessons.filter((l) => l.decision === 'loaded');
   const skipped = c.lessons.filter((l) => l.decision !== 'loaded');
+  // Entries of bases not linked to this gate are not candidates: they stay out of the counts.
+  const knowledge = (c.knowledge ?? []).filter((k) => k.decision !== 'other_gate');
+  const kLoaded = knowledge.filter((k) => k.decision === 'loaded');
+  const kSkipped = knowledge.filter((k) => k.decision !== 'loaded');
   return (
     <div className="space-y-3.5">
       <div className="space-y-2">
@@ -101,6 +112,20 @@ function Report({ c }: { c: GateContext }) {
           {skipped.length > 0 && (
             <p className="border-t border-dashed border-line pt-2 text-[12px] text-fg-subtle">
               Não carregadas: {skipped.map((l) => `“${l.title}” (${lessonReason(l)})`).join('; ')}
+            </p>
+          )}
+        </Section>
+      )}
+
+      {!c.resumed && knowledge.length > 0 && (
+        <Section title="Conhecimento do produto" aside={`${kLoaded.length} de ${knowledge.length} entradas carregadas · material de consulta`}>
+          {kLoaded.length === 0 && <p className="text-[12px] text-fg-muted">Nenhuma entrada casou com esta etapa.</p>}
+          {kLoaded.map((k) => (
+            <Row key={k.ref} mark="knowledge" mono={false} name={k.title} detail={knowledgeReason(k)} badge={<Badge tone="neutral">{`${k.ref} · ${knowledgeType(k)}`}</Badge>} />
+          ))}
+          {kSkipped.length > 0 && (
+            <p className="border-t border-dashed border-line pt-2 text-[12px] text-fg-subtle">
+              Não carregadas: {kSkipped.map((k) => `“${k.title}” (${knowledgeReason(k)})`).join('; ')}
             </p>
           )}
         </Section>

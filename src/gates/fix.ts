@@ -25,6 +25,9 @@ export function fixPrompt(verify: Verify, review: Review | undefined, guidance?:
     if (verify.tests_modified.length) {
       lines.push('- Existing tests were modified, which is not allowed. Restore them exactly:', ...verify.tests_modified.map((p) => `  - ${p}`));
     }
+    if (verify.project_modified?.length) {
+      lines.push('- Files under .orchestrator/ (the project harness settings) were changed, which is not allowed. Restore them exactly:', ...verify.project_modified.map((p) => `  - ${p}`));
+    }
   } else if (review) {
     lines.push('The independent review found problems. Fix only these:');
     for (const f of review.findings.filter((x) => x.severity === 'blocker' || x.severity === 'major')) {

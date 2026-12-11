@@ -1,7 +1,8 @@
 import type { AssemblerContext, GateSpec, InstructionFile } from '../config/assembler.js';
 import { assembleGate, isolationViolations, repoInstructions } from '../config/assembler.js';
 import type { LlmGate } from '../config/config.js';
-import { PlanOutputSchema, type Tokens } from '../config/schemas.js';
+import { KnowledgeSnapshotSchema, PlanOutputSchema, RepoLessonsSchema, parseArtifact, type Tokens } from '../config/schemas.js';
+import { citedRefs, knowledgeGate, knowledgeSection, selectKnowledge, type KnowledgeExplanation } from '../knowledge/knowledge.js';
 import {
   estimateTokens,
   explainSelection,
@@ -9,6 +10,8 @@ import {
   lessonsSection,
   markLoaded,
   selectLessons,
+  REPO_LESSONS_DIR,
+  type Lesson,
   type LessonExplanation,
 } from '../lessons/lessons.js';
 import { addTokens } from '../maestro/engine.js';
@@ -35,26 +38,61 @@ function planFiles(ctx: GateContext): string[] {
   }
 }
 
+// Lessons committed in the target repository, as the run read them at its base.
+function repoLessons(ctx: GateContext): Lesson[] {
+  if (!ctx.store.listArtifacts(ctx.run.run_id).includes('repo-lessons.json')) return [];
+  const snapshot = parseArtifact(RepoLessonsSchema, ctx.store.readArtifact(ctx.run.run_id, 'repo-lessons.json'), 'repo-lessons.json');
+  return snapshot.lessons.map((l) => ({ ...l, path: `${REPO_LESSONS_DIR}/${l.id}.md` }));
+}
+
 interface PreparedPrompt {
   prompt: string;
   files: string[];
   lessons: LessonExplanation[];
   lessonTokens: number;
+  knowledge: KnowledgeExplanation[];
+  knowledgeTokens: number;
 }
 
-// Appends the selected lessons to a fresh session's prompt (never to a resumed one: it already has them).
+function readArtifactText(ctx: GateContext, name: string): string {
+  return ctx.store.listArtifacts(ctx.run.run_id).includes(name) ? JSON.stringify(ctx.store.readArtifact(ctx.run.run_id, name)) : '';
+}
+
+// Product knowledge for this gate, from the run's knowledge.json snapshot.
+function knowledgeFor(ctx: GateContext, gate: LlmGate, files: string[], text: string): { section: string; explained: KnowledgeExplanation[] } {
+  const kGate = knowledgeGate(gate);
+  if (!kGate || !ctx.store.listArtifacts(ctx.run.run_id).includes('knowledge.json')) return { section: '', explained: [] };
+  const snapshot = parseArtifact(KnowledgeSnapshotSchema, ctx.store.readArtifact(ctx.run.run_id, 'knowledge.json'), 'knowledge.json');
+  const cited = kGate === 'execute' ? citedRefs(readArtifactText(ctx, 'plan.json')) : new Set<string>();
+  const { selected, explained } = selectKnowledge(snapshot, { gate: kGate, files, text, cited });
+  return { section: knowledgeSection(selected, kGate), explained };
+}
+
+// Appends the selected lessons and product knowledge to a fresh session's prompt (never to a resumed
+// one: it already has them).
 function withLessons(ctx: GateContext, deps: GateDeps, spec: { gate: LlmGate; prompt: string; resume?: string; files?: string[] }): PreparedPrompt {
   const files = spec.files ?? planFiles(ctx);
-  if (!deps.home || spec.resume) return { prompt: spec.prompt, files, lessons: [], lessonTokens: 0 };
-  const active = listLessons(deps.home, 'active');
-  const query = { gate: spec.gate, flavorId: deps.flavor.id, repo: ctx.run.repo, files, text: spec.prompt };
-  const lessons = selectLessons(active, query);
-  const explained = explainSelection(active, query, lessons);
-  if (!lessons.length) return { prompt: spec.prompt, files, lessons: explained, lessonTokens: 0 };
-  markLoaded(lessons);
-  ctx.store.appendEvent(ctx.run.run_id, 'lesson.loaded', { lessons: lessons.map((l) => l.id) }, ctx.gate);
-  const section = lessonsSection(lessons);
-  return { prompt: `${spec.prompt}\n\n${section}`, files, lessons: explained, lessonTokens: estimateTokens(section) };
+  const none = { prompt: spec.prompt, files, lessons: [], lessonTokens: 0, knowledge: [], knowledgeTokens: 0 };
+  if (spec.resume) return none;
+  let prompt = spec.prompt;
+  let lessons: LessonExplanation[] = [];
+  let lessonTokens = 0;
+  if (deps.home) {
+    const active = [...listLessons(deps.home, 'active'), ...repoLessons(ctx)];
+    const query = { gate: spec.gate, flavorId: deps.flavor.id, repo: ctx.run.repo, files, text: spec.prompt };
+    const selected = selectLessons(active, query);
+    lessons = explainSelection(active, query, selected);
+    if (selected.length) {
+      markLoaded(selected);
+      ctx.store.appendEvent(ctx.run.run_id, 'lesson.loaded', { lessons: selected.map((l) => l.id) }, ctx.gate);
+      const section = lessonsSection(selected);
+      prompt = `${prompt}\n\n${section}`;
+      lessonTokens = estimateTokens(section);
+    }
+  }
+  const knowledge = knowledgeFor(ctx, spec.gate, files, spec.prompt);
+  if (knowledge.section) prompt = `${prompt}\n\n${knowledge.section}`;
+  return { prompt, files, lessons, lessonTokens, knowledge: knowledge.explained, knowledgeTokens: estimateTokens(knowledge.section) };
 }
 
 // What one session was given, recorded as a context.assembled event so the panel can show it.
@@ -65,9 +103,11 @@ export interface ContextReport {
   model: string;
   resumed: boolean;
   context_tokens: number | null;
-  parts: { agent: number; instructions: number; lessons: number; prompt: number };
+  // knowledge: absent in runs recorded before the knowledge base existed.
+  parts: { agent: number; instructions: number; lessons: number; knowledge?: number; prompt: number };
   instructions: InstructionFile[];
   lessons: LessonExplanation[];
+  knowledge?: KnowledgeExplanation[];
   sections: string[];
   files: string[];
   isolation: { checked: boolean; plugins: string[]; mcp_servers: string[]; skills: string[]; tools: string[]; violations: string[] };
@@ -182,10 +222,12 @@ export async function callClaude(
       agent: estimateTokens(assembled.options.appendSystemPrompt ?? ''),
       instructions: instructions.filter((f) => f.status === 'loaded').reduce((sum, f) => sum + f.tokens, 0),
       lessons: prepared.lessonTokens,
+      knowledge: prepared.knowledgeTokens,
       prompt: estimateTokens(spec.prompt),
     },
     instructions,
     lessons: prepared.lessons,
+    knowledge: prepared.knowledge,
     sections: promptSections(spec.prompt),
     files: prepared.files,
     isolation: {
@@ -240,7 +282,10 @@ export function callOutcome(call: LlmCall, extraCostUsd = 0, extraTokens?: Token
 
 export function failureReason(gate: LlmGate, result: RunnerResult): string {
   if (result.subtype === 'error_max_budget_usd') return `Gate "${gate}" reached its budget ($${result.costUsd.toFixed(2)} spent)`;
-  if (result.timedOut) return `Gate "${gate}" timed out`;
+  if (result.timedOut) {
+    const slept = result.sleptMs ? ` (the computer also slept ${Math.round(result.sleptMs / 60_000)} min, not counted)` : '';
+    return `Gate "${gate}" timed out${slept}`;
+  }
   if (result.aborted) return `Gate "${gate}" was aborted`;
   return `Gate "${gate}" session ended with ${result.subtype}${result.errors.length ? `: ${result.errors.join('; ')}` : ''}`;
 }

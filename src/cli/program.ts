@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Command, Option } from 'commander';
 import {
   abort,
@@ -16,7 +16,9 @@ import {
   listRuns,
   readBaselines,
   report,
+  adoptProject,
   resume,
+  shareLesson,
   type Env,
 } from './commands.js';
 import type { Run } from '../config/schemas.js';
@@ -25,6 +27,8 @@ import { DEFAULT_PORT, startServer } from '../server/index.js';
 import { evalReport, runBaseline, runEval } from '../evals/run-eval.js';
 import { approveLesson, listLessons, retireLesson, type Lesson } from '../lessons/lessons.js';
 import { formatReport, runChecks, runCommand, type RunCommand } from './doctor.js';
+import { ensurePanel, harnessVersion, isGitRepo, panelState, panelUp, recordRepo, requestShutdown, startDetachedServer } from './panel.js';
+import { git } from '../maestro/workspace.js';
 
 // Works from both src/cli (tests) and dist/cli (built): package.json is two levels up.
 const pkg = JSON.parse(
@@ -148,11 +152,45 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
     .description('Open the local panel (runs, approvals, costs) on 127.0.0.1')
     .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
     .option('--open', 'open the panel in the browser')
-    .option('--repo <path>', 'repository for runs started from the panel (default: current directory)')
+    .option('--repo <path>', 'repository for runs started from the panel (default: current directory, if a repository)')
     .action(async (opts: { port: number; open?: boolean; repo?: string }) => {
-      const repo = resolve(opts.repo ?? process.cwd());
+      const repo = opts.repo ? resolve(opts.repo) : isGitRepo(process.cwd()) ? process.cwd() : undefined;
       const url = await startServer(env(), opts.port, !!opts.open, repo);
-      deps.print(`Painel em ${url} (Ctrl-C para parar). Novos pedidos rodam em ${repo}.`);
+      deps.print(`Painel em ${url} (Ctrl-C para parar). ${repo ? `Novos pedidos rodam em ${repo}.` : 'Novos pedidos rodam no repositório escolhido no painel.'}`);
+    });
+
+  program
+    .command('panel')
+    .description('Make sure the panel runs in the background (the plugin calls this when a session starts)')
+    .option('--repo <path>', 'repository the session was opened in; the panel offers it first')
+    .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
+    .action(async (opts: { repo?: string; port: number }) => {
+      const e = env();
+      if (opts.repo) {
+        const top = (() => {
+          try {
+            return git(resolve(opts.repo), ['rev-parse', '--show-toplevel']);
+          } catch {
+            return undefined;
+          }
+        })();
+        if (top) recordRepo(e.home, top, e.now());
+      }
+      const logs = join(e.home, 'logs');
+      mkdirSync(logs, { recursive: true });
+      const log = join(logs, 'panel.log');
+      const cli = join(e.harnessRoot, 'dist', 'cli', 'index.js');
+      const result = await ensurePanel({
+        port: opts.port,
+        isUp: (port) => panelUp(port),
+        start: (port) => startDetachedServer(cli, port, log),
+        wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+        version: harnessVersion(e.harnessRoot),
+        state: (port) => panelState(port),
+        shutdown: (port, token) => requestShutdown(port, token),
+      });
+      const outdated = result.outdated ? ' (versão anterior do harness: será trocada quando terminar o run que está conduzindo)' : '';
+      deps.print(result.up ? `Painel do Orchestrator: ${result.url}${outdated}` : `O painel do Orchestrator não subiu; veja ${log}`);
     });
 
   program
@@ -269,6 +307,24 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
     .action((id: string, opts: { reason: string }) => {
       const lesson = retireLesson(env().home, id, opts.reason);
       deps.print(`Lição aposentada: ${lesson.meta.title}`);
+    });
+  lessons
+    .command('share')
+    .argument('<id>')
+    .description("Move a lesson into its repository's .orchestrator/lessons as a branch (and a PR when possible)")
+    .action((id: string) => {
+      const shared = shareLesson(env(), id);
+      deps.print(`Lição levada para a branch ${shared.branch} (a partir de ${shared.base})${shared.pr_url ? `: ${shared.pr_url}` : '.'}${shared.note ? `\n${shared.note}` : ''}`);
+    });
+
+  program
+    .command('adopt')
+    .description('Add .orchestrator/flavor.yaml to a repository: as a branch for the team, or only on this machine')
+    .requiredOption('--repo <path>', 'target git repository')
+    .option('--machine', 'keep it out of git with .git/info/exclude instead of proposing it to the team')
+    .action((opts: { repo: string; machine?: boolean }) => {
+      const adoption = adoptProject(env(), opts.repo, opts.machine ? 'machine' : 'team');
+      deps.print(adoption.branch ? `Proposto na branch ${adoption.branch}. ${adoption.note ?? ''}` : `Criado ${adoption.file} (fora do git, só nesta máquina).`);
     });
 
   program

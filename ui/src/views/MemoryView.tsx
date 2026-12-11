@@ -71,7 +71,8 @@ function Actions({ lesson, onDone }: { lesson: LessonView; onDone: () => void })
         <span>
           Carregada <b className="font-mono text-fg">{counters.loaded}</b>x · útil {counters.helpful} · prejudicial {counters.harmful}
         </span>
-        <span className="ml-auto">
+        <span className="ml-auto flex gap-2">
+          <ShareButton lesson={lesson} busy={busy} act={act} />
           <Button kind="danger" disabled={busy} onClick={() => act(() => api.retireLesson(lesson.id, 'aposentada no painel'))}>
             Aposentar
           </Button>
@@ -95,6 +96,7 @@ function Actions({ lesson, onDone }: { lesson: LessonView; onDone: () => void })
           <Button disabled={busy} onClick={() => act(() => api.retireLesson(lesson.id, 'descartada no painel'))}>
             Descartar
           </Button>
+          <ShareButton lesson={lesson} busy={busy} act={act} />
           <Button kind="primary" disabled={busy} onClick={() => act(() => api.approveLesson(lesson.id, { globs: splitPatterns(globs), keywords: splitPatterns(keywords) }))}>
             Aprovar lição
           </Button>
@@ -103,6 +105,16 @@ function Actions({ lesson, onDone }: { lesson: LessonView; onDone: () => void })
       <p className="text-[12px] text-fg-subtle">Os dois vazios: a lição vale para toda sessão das etapas marcadas.</p>
       <ErrorNote message={error} />
     </div>
+  );
+}
+
+// The lesson leaves this machine and becomes a reviewed change in its repository (branch or PR).
+function ShareButton({ lesson, busy, act }: { lesson: LessonView; busy: boolean; act: (work: () => Promise<unknown>) => void }) {
+  if (lesson.meta.scope === 'global' || (!lesson.meta.repo && !lesson.origin)) return null;
+  return (
+    <Button disabled={busy} onClick={() => act(() => api.shareLesson(lesson.id))}>
+      Levar para o repositório
+    </Button>
   );
 }
 

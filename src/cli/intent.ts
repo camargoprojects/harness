@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { detectFlavor } from '../config/flavor.js';
-import type { ReviewTarget } from '../config/schemas.js';
+import { PROJECT_FILE, isProjectApproved, parseProjectFile, projectCommands, projectHash, readProjectFile } from '../config/project.js';
+import type { ProjectFile, ReviewTarget } from '../config/schemas.js';
 import { diffStats, git, reviewTarget } from '../maestro/workspace.js';
 import type { Env, RunArgs } from './commands.js';
 
@@ -49,15 +51,27 @@ export function proposeRequest(env: Env, args: { prompt: string; repo: string; p
   const base = intent.pipeline === 'review-only' ? 'main' : branch;
   const proposal: Proposal = { ...intent, ready: true, summary: '', repo, base, branch, target: null, commits: 0, files: 0, lines: 0 };
 
-  if (!detectFlavor(join(env.harnessRoot, 'flavors'), repo)) {
+  let project: ProjectFile | null;
+  let approval = '';
+  try {
+    const source = readProjectFile(repo, base);
+    project = source ? parseProjectFile(source.text) : null;
+    if (source && project && projectCommands(project).length && !isProjectApproved(env.home, projectHash(source.text))) {
+      approval = ` Antes de rodar, você aprova nesta máquina os comandos de \`${PROJECT_FILE}\`.`;
+    }
+  } catch (error) {
+    return { ...proposal, ready: false, summary: `O arquivo \`${PROJECT_FILE}\` do repositório tem um problema: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  const known = project?.extends ? existsSync(join(env.harnessRoot, 'flavors', project.extends, 'flavor.yaml')) : !!detectFlavor(join(env.harnessRoot, 'flavors'), repo);
+  if (!known) {
     return { ...proposal, ready: false, summary: 'Este repositório não tem um flavor compatível (hoje só projetos Node/TypeScript).' };
   }
   const request = `“${args.prompt.trim()}”`;
   if (intent.pipeline === 'feature') {
-    return { ...proposal, summary: `Implementar numa branch nova a partir de \`${branch}\`: ${request}. Plano, execução, checks e review.` };
+    return { ...proposal, summary: `Implementar numa branch nova a partir de \`${branch}\`: ${request}. Plano, execução, checks e review.${approval}` };
   }
   if (intent.pipeline === 'plan-only') {
-    return { ...proposal, summary: `Só planejar, sem alterar o código: ${request}.` };
+    return { ...proposal, summary: `Só planejar, sem alterar o código: ${request}.${approval}` };
   }
 
   const target = reviewTarget(repo, base);
@@ -77,6 +91,6 @@ export function proposeRequest(env: Env, args: { prompt: string; repo: string; p
     commits,
     files: stats.files.length,
     lines: stats.lines,
-    summary: `Revisar ${what} ${branch === base ? `em \`${branch}\`` : `de \`${branch}\` contra \`${base}\``} (${size}): checks do projeto e review independente, sem alterar nada.`,
+    summary: `Revisar ${what} ${branch === base ? `em \`${branch}\`` : `de \`${branch}\` contra \`${base}\``} (${size}): checks do projeto e review independente, sem alterar nada.${approval}`,
   };
 }

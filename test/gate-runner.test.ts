@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildArgs, jsonFromText, runClaude, type ClaudeBinary, type RunnerOptions } from '../src/runner/gate-runner.js';
+import { awakeTimeLeft, buildArgs, jsonFromText, runClaude, sleptBetween, type ClaudeBinary, type RunnerOptions } from '../src/runner/gate-runner.js';
 
 const fake = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url));
 const stream = (name: string) => fileURLToPath(new URL(`./fixtures/streams/${name}.jsonl`, import.meta.url));
@@ -129,5 +129,19 @@ describe('runClaude', () => {
   it('reports a missing binary without throwing', async () => {
     const result = await runClaude(base, ['/nonexistent/claude']);
     expect(result).toMatchObject({ ok: false, exitCode: null, subtype: 'no_result' });
+  });
+});
+
+describe('sleep-aware timeout', () => {
+  it('detects sleep only when a heartbeat arrives far later than scheduled', () => {
+    expect(sleptBetween(0, 5_000, 5_000)).toBe(0);
+    expect(sleptBetween(0, 12_000, 5_000)).toBe(0);
+    expect(sleptBetween(0, 5_000 + 40 * 60_000, 5_000)).toBe(40 * 60_000);
+  });
+
+  it('counts only awake time against the timeout', () => {
+    expect(awakeTimeLeft(900_000, 900_000, 0)).toBe(0);
+    expect(awakeTimeLeft(900_000, 900_000, 600_000)).toBe(600_000);
+    expect(awakeTimeLeft(900_000, 2_000_000, 600_000)).toBe(0);
   });
 });

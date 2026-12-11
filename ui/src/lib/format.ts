@@ -42,6 +42,27 @@ export const TONE_CLASS: Record<Tone, string> = {
 
 export const needsYou = (run: Pick<Run, 'status'>) => run.status === 'awaiting_approval' || run.status === 'awaiting_human';
 
+// Sidebar: runs waiting for a person on top, then the rest, each group keeping the list order (newest first).
+export function splitRuns<T extends Pick<Run, 'status'>>(runs: T[]): { waiting: T[]; rest: T[] } {
+  return { waiting: runs.filter(needsYou), rest: runs.filter((r) => !needsYou(r)) };
+}
+
+// What the person has to do, in a few words: "aprovar o plano", "escalado em execute".
+export function waitingLabel(run: Pick<Run, 'status' | 'current_gate' | 'pause'>): string {
+  const gate = run.current_gate ?? '';
+  switch (run.pause?.kind) {
+    case 'approval':
+      if (gate === 'intake') return 'aprovar comandos do projeto';
+      return gate === 'plan' ? 'aprovar o plano' : `aprovar ${gate}`.trim();
+    case 'escalation':
+      return `escalado em ${gate}`.trim();
+    case 'blocked':
+      return `bloqueado em ${gate}`.trim();
+    default:
+      return STATUS_LABEL[run.status];
+  }
+}
+
 export function shortDate(iso: string): string {
   return iso.slice(0, 16).replace('T', ' ');
 }
@@ -69,3 +90,11 @@ export const TONE_DOT: Record<Tone, string> = {
   good: 'bg-good',
   bad: 'bg-bad',
 };
+
+const PROJECT_APPROVAL = 'Approve the commands in .orchestrator/flavor.yaml for this machine: ';
+
+// The commands a run waits on when it stopped at intake for the project file (see approvalReason).
+export function projectApprovalCommands(run: Pick<Run, 'current_gate' | 'pause'>): string[] | null {
+  const reason = run.pause?.kind === 'approval' && run.current_gate === 'intake' ? run.pause.reason : '';
+  return reason.startsWith(PROJECT_APPROVAL) ? reason.slice(PROJECT_APPROVAL.length).split('; ') : null;
+}

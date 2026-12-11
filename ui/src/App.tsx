@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import { api, type RunListItem } from './api';
-import { Dot, Link } from './components';
+import { Dot, Link, Logo } from './components';
 import { setTheme, usePath, usePolling, useTheme } from './hooks';
-import { STATUS_LABEL, money, needsYou, runTone } from './lib/format';
+import { checkSummary } from './lib/environment';
+import { STATUS_LABEL, money, runTone, splitRuns, waitingLabel } from './lib/format';
 import { parseRoute, runPath, type Route } from './lib/route';
 import { ApprovalsView } from './views/ApprovalsView';
 import { CostsView } from './views/CostsView';
+import { EnvironmentView } from './views/EnvironmentView';
 import { GateView } from './views/GateView';
 import { MemoryView } from './views/MemoryView';
 import { RunView } from './views/RunView';
@@ -24,28 +26,53 @@ function NavItem({ to, active, children }: { to: string; active: boolean; childr
   );
 }
 
+function SectionTitle({ children, count }: { children: ReactNode; count?: number }) {
+  return (
+    <div className="flex items-center gap-2 px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">
+      {children}
+      {count !== undefined && <span className="rounded-full bg-warn px-1.5 text-[11px] font-semibold tracking-normal text-canvas">{count}</span>}
+    </div>
+  );
+}
+
+function RunItem({ run: r, selected, waiting = false }: { run: RunListItem; selected: boolean; waiting?: boolean }) {
+  const frame = selected ? 'border-line bg-surface' : waiting ? 'border-warn/30 bg-warn-soft/40 hover:bg-warn-soft/70' : 'border-transparent hover:bg-surface/60';
+  return (
+    <Link to={runPath(r.run_id)} title={r.prompt ?? ''} className={`block rounded-lg border px-2.5 py-2 ${frame}`}>
+      <div className="flex items-center gap-2">
+        <Dot tone={runTone(r.status)} pulse={r.active} />
+        <span className={`min-w-0 flex-1 truncate ${selected ? 'font-semibold text-fg' : 'text-fg'}`}>{runTitle(r)}</span>
+        <span className="font-mono text-[11px] text-fg-muted">{money(r.budget.spent_usd)}</span>
+      </div>
+      <div className="mt-0.5 pl-4 text-[12px] text-fg-subtle">
+        {r.run_id} · {waiting ? <span className="font-medium text-warn">{waitingLabel(r)}</span> : STATUS_LABEL[r.status]}
+        {r.loop.fix_iterations > 0 ? ` · fix ${r.loop.fix_iterations}/${r.loop.max}` : ''}
+      </div>
+    </Link>
+  );
+}
+
 function Sidebar({ route }: { route: Route }) {
   const { data: runs } = usePolling(api.runs, 3000, []);
   const { data: costs } = usePolling(api.costs, 15000, []);
   const { data: lessons } = usePolling(api.lessons, 15000, []);
   const candidates = lessons?.filter((l) => l.meta.status === 'candidate').length ?? 0;
+  // The server keeps the checks for minutes, so this poll does not rerun gh or gitleaks.
+  const { data: doctor } = usePolling(() => api.doctor(), 300_000, []);
+  const missing = doctor ? checkSummary(doctor.checks).missing : 0;
   const theme = useTheme();
-  const waiting = runs?.filter(needsYou).length ?? 0;
+  const { waiting, rest } = splitRuns(runs ?? []);
   const selected = route.view === 'run' || route.view === 'gate' ? route.id : undefined;
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-panel">
       <div className="flex h-13 items-center gap-2.5 border-b border-line px-4">
-        <span className="flex size-6 items-center justify-center rounded-md bg-accent-strong text-xs font-bold text-white">o</span>
+        <Logo size={22} />
         <span className="text-sm font-semibold">orchestrator</span>
       </div>
       <div className="space-y-1 p-3">
         <Link to="/" className="mb-2 flex h-8 items-center justify-center rounded-lg bg-fg text-[13px] font-medium text-canvas hover:opacity-90">
           Novo pedido
         </Link>
-        <NavItem to="/approvals" active={route.view === 'approvals'}>
-          Aprovações
-          {waiting > 0 && <span className="rounded-full bg-warn px-1.5 text-[11px] font-semibold text-canvas">{waiting}</span>}
-        </NavItem>
         <NavItem to="/costs" active={route.view === 'costs'}>
           Custos
         </NavItem>
@@ -57,27 +84,29 @@ function Sidebar({ route }: { route: Route }) {
             </span>
           )}
         </NavItem>
+        <NavItem to="/environment" active={route.view === 'environment'}>
+          Ambiente
+          {missing > 0 && (
+            <span title="ferramentas faltando nesta máquina" className="flex items-center gap-1.5 text-[11px] text-warn">
+              <Dot tone="waiting" />
+              {missing === 1 ? '1 pendência' : `${missing} pendências`}
+            </span>
+          )}
+        </NavItem>
       </div>
-      <div className="px-4 pt-2 pb-1.5 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">Runs</div>
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
+        {waiting.length > 0 && (
+          <>
+            <SectionTitle count={waiting.length}>Precisa de você</SectionTitle>
+            {waiting.map((r) => (
+              <RunItem key={r.run_id} run={r} selected={r.run_id === selected} waiting />
+            ))}
+          </>
+        )}
+        <SectionTitle>Runs</SectionTitle>
         {runs?.length === 0 && <p className="px-2 text-[12px] text-fg-subtle">Nenhum run ainda.</p>}
-        {runs?.map((r) => (
-          <Link
-            key={r.run_id}
-            to={runPath(r.run_id)}
-            title={r.prompt ?? ''}
-            className={`block rounded-lg border px-2.5 py-2 ${r.run_id === selected ? 'border-line bg-surface' : 'border-transparent hover:bg-surface/60'}`}
-          >
-            <div className="flex items-center gap-2">
-              <Dot tone={runTone(r.status)} pulse={r.active} />
-              <span className={`min-w-0 flex-1 truncate ${r.run_id === selected ? 'font-semibold text-fg' : 'text-fg'}`}>{runTitle(r)}</span>
-              <span className="font-mono text-[11px] text-fg-muted">{money(r.budget.spent_usd)}</span>
-            </div>
-            <div className="mt-0.5 pl-4 text-[12px] text-fg-subtle">
-              {r.run_id} · {STATUS_LABEL[r.status]}
-              {r.loop.fix_iterations > 0 ? ` · fix ${r.loop.fix_iterations}/${r.loop.max}` : ''}
-            </div>
-          </Link>
+        {rest.map((r) => (
+          <RunItem key={r.run_id} run={r} selected={r.run_id === selected} />
         ))}
       </nav>
       <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[12px] text-fg-muted">
@@ -110,6 +139,7 @@ export function App() {
         {route.view === 'approvals' && <ApprovalsView />}
         {route.view === 'costs' && <CostsView />}
         {route.view === 'memory' && <MemoryView />}
+        {route.view === 'environment' && <EnvironmentView />}
         {route.view === 'not_found' && <p className="p-6 text-fg-subtle">Página não encontrada.</p>}
       </main>
     </div>

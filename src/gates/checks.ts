@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, matchesGlob, relative } from 'node:path';
 import type { z } from 'zod';
-import type { Check } from '../config/flavor.js';
+import type { Check, Flavor } from '../config/flavor.js';
 import type { CheckFailureSchema, CheckResultSchema, ReviewTarget } from '../config/schemas.js';
 import { git } from '../maestro/workspace.js';
 
@@ -162,4 +162,23 @@ export function modifiedExistingTests(worktree: string, base: string, testGlobs:
     .filter(([, deleted]) => deleted !== '0')
     .map(([, , path]) => path!)
     .filter((path) => testGlobs.some((glob) => matchesGlob(path, glob)));
+}
+
+// Any change under .orchestrator/ (added, changed or deleted): the project's harness settings and
+// lessons change only through the developer, never inside a run.
+export function changedProjectFiles(worktree: string, base: string, target: ReviewTarget = 'commits'): string[] {
+  const range = target === 'worktree' ? git(worktree, ['merge-base', base, 'HEAD']) : `${base}...HEAD`;
+  const out = git(worktree, ['diff', '--name-only', '--no-renames', range, '--', '.orchestrator']);
+  return out ? out.split('\n') : [];
+}
+
+// What the executor should know before it starts: the checks verify will run after it (all must pass)
+// and the project's own commands from .orchestrator/flavor.yaml.
+export function projectCommandsBlock(flavor: Pick<Flavor, 'checks' | 'commands'>): string[] {
+  const shown = (argv: string[]) => `\`${argv.filter((part) => !part.includes('{report}')).join(' ')}\``;
+  const lines = ['', '## Project commands', 'The verify gate runs these after you; every required one must pass:'];
+  lines.push(...flavor.checks.map((c) => `- ${c.id}: ${shown(c.run)}${c.required ? '' : ' (optional)'}`));
+  const own = Object.entries(flavor.commands ?? {}).flatMap(([name, argv]) => (argv ? [[name, argv] as const] : []));
+  if (own.length) lines.push('Commands of this project (`{file}` is a path relative to the repository root):', ...own.map(([name, argv]) => `- ${name}: ${shown([...argv])}`));
+  return lines;
 }

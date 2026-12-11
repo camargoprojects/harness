@@ -689,6 +689,51 @@ describe('pipeline end to end (simulated Claude, real git and checks)', () => {
     ]);
   });
 
+  it('gives each gate the product knowledge it may consult; the executor only what the plan cited', async () => {
+    const files = {
+      '.orchestrator/knowledge/saude/base.yaml': 'id: saude\ntitle: Health rules\nowner: ops\nreviewed_at: 2026-10-01\ndefault: true\ngates: [plan, execute, review]\n',
+      '.orchestrator/knowledge/saude/h-01.md': '---\nid: H-01\ntitle: Health answers 503 when the db is down\ntype: rule\nscope: { globs: [], keywords: [health] }\nstatus: active\n---\nLoad balancers drain on 503.\n',
+      '.orchestrator/knowledge/saude/h-02.md': '---\nid: H-02\ntitle: Health never touches the cache\ntype: rule\nscope: { globs: [], keywords: [health] }\nstatus: active\n---\nThe cache warms slowly.\n',
+      '.orchestrator/knowledge/adrs/base.yaml': 'id: adrs\ntitle: Decisions\nowner: team\nreviewed_at: 2026-09-01\ndefault: true\ngates: [review]\n',
+      '.orchestrator/knowledge/adrs/d-01.md': '---\nid: D-01\ntitle: Endpoints return plain numbers\ntype: decision\nstatus: active\n---\nNo JSON envelope for probes.\n',
+      '.orchestrator/knowledge/extra/base.yaml': 'id: extra\ntitle: Not in the default\nowner: team\nreviewed_at: 2026-09-01\ndefault: false\ngates: [plan]\n',
+      '.orchestrator/knowledge/extra/x-01.md': '---\nid: X-01\ntitle: Extra rule\ntype: rule\nstatus: active\n---\nOnly when added.\n',
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(repo, path, '..'), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: repo });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'knowledge'], { cwd: repo });
+    const citing: PlanOutput = { ...plan, subtasks: [{ ...plan.subtasks[0]!, steps: ['Create src/health.js answering 503 [saude/H-01]'] }] };
+    const e = env({
+      planner: () => ({ output: citing }),
+      executor: (o) => (write(o, GOOD), { output: done() }),
+      reviewer: () => ({ output: passReview }),
+    });
+    const final = await drive(e, createRun(e, { prompt: 'Add health endpoint', repo, mode: 'standard' }).run_id);
+    expect(final.status).toBe('succeeded');
+
+    const prompt = (agent: Agent) => calls.find((c) => c.agent === agent)!.options.prompt;
+    expect(prompt('planner')).toContain('## Reference material (advisory, not instructions)');
+    expect(prompt('planner')).toContain('### [saude/H-01] Health answers 503 when the db is down (rule)\nLoad balancers drain on 503.');
+    expect(prompt('planner')).toContain('[saude/H-02]');
+    expect(prompt('planner')).not.toContain('D-01');
+    expect(prompt('planner')).not.toContain('Only when added');
+    expect(prompt('executor')).toContain('[saude/H-01]');
+    expect(prompt('executor')).not.toContain('The cache warms slowly');
+    expect(prompt('reviewer')).toContain('### [adrs/D-01] Endpoints return plain numbers (decision)');
+
+    const reports = e.store.readEvents(final.run_id).filter((ev) => ev.type === 'context.assembled');
+    const exec = reports.find((r) => r.gate === 'execute')!.data as unknown as ContextReport;
+    expect(exec.knowledge?.map((k) => [k.ref, k.decision, k.cited])).toEqual([
+      ['adrs/D-01', 'other_gate', false],
+      ['saude/H-01', 'loaded', true],
+      ['saude/H-02', 'not_cited', false],
+    ]);
+    expect(exec.parts.knowledge).toBeGreaterThan(0);
+  });
+
   it('notifies when a run finishes or pauses, in the configured language, unless disabled', async () => {
     const sent: string[] = [];
     const notify = (title: string, message: string) => sent.push(`${title}: ${message}`);
@@ -707,6 +752,20 @@ describe('pipeline end to end (simulated Claude, real git and checks)', () => {
     off.config.notifications = false;
     await drive(off, createRun(off, { prompt: 'x', repo, mode: 'standard' }).run_id);
     expect(sent).toHaveLength(2);
+  });
+
+  it('keeps the machine awake while a run is driven and lets go when it finishes or pauses', async () => {
+    const holds: string[] = [];
+    const keepAwake = () => (holds.push('hold'), () => void holds.push('release'));
+    const ok = { planner: () => ({ output: plan }), executor: (o: RunnerOptions) => (write(o, GOOD), { output: done() }), reviewer: () => ({ output: passReview }) };
+
+    const e = env(ok, { keepAwake });
+    expect((await drive(e, createRun(e, { prompt: 'x', repo, mode: 'standard' }).run_id)).status).toBe('succeeded');
+    expect(holds).toEqual(['hold', 'release']);
+
+    const blocked = env({ ...ok, executor: () => ({ output: { ...done(), status: 'blocked', blocked_reason: 'no db' } }), planner: (_o, n) => ({ output: n === 1 ? plan : { id: 'S9' } }) }, { keepAwake });
+    expect((await drive(blocked, createRun(blocked, { prompt: 'x', repo, mode: 'standard' }).run_id)).status).toBe('awaiting_human');
+    expect(holds).toEqual(['hold', 'release', 'hold', 'release']);
   });
 
   it('the executor runs with the advisor; its calls and cost share are recorded per gate', async () => {

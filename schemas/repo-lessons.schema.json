@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scope": {
+                "type": "string",
+                "pattern": "^(project|repo|global|flavor:[a-z0-9-]+)$"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "gates": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "plan",
+                    "execute",
+                    "review",
+                    "fix"
+                  ]
+                }
+              },
+              "applies_when": {
+                "type": "object",
+                "properties": {
+                  "globs": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "keywords": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "candidate",
+                  "active",
+                  "retired"
+                ]
+              },
+              "retired_reason": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "object",
+                "properties": {
+                  "runs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "runs"
+                ],
+                "additionalProperties": {}
+              },
+              "counters": {
+                "type": "object",
+                "properties": {
+                  "loaded": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "helpful": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "harmful": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "loaded",
+                  "helpful",
+                  "harmful"
+                ]
+              },
+              "created": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "scope",
+              "gates",
+              "status",
+              "evidence",
+              "counters",
+              "created"
+            ]
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "meta",
+          "body"
+        ]
+      }
+    }
+  },
+  "required": [
+    "ref",
+    "lessons"
+  ]
+}

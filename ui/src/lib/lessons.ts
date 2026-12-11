@@ -16,5 +16,6 @@ export const splitPatterns = (text: string) =>
 // "projeto demo-repo", "flavor node" or "global", for the scope chip.
 export function scopeLabel(scope: string, repo: string | undefined): string {
   if (scope === 'project') return `projeto ${repo?.split('/').filter(Boolean).pop() ?? ''}`.trim();
+  if (scope === 'repo') return 'repositório';
   return scope.startsWith('flavor:') ? `flavor ${scope.slice(7)}` : scope;
 }

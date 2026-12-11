@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "const": ".orchestrator/flavor.yaml"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "base",
+        "checkout"
+      ]
+    },
+    "ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "project": {
+      "type": "object",
+      "properties": {
+        "extends": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "requires": {
+          "type": "string",
+          "pattern": "^(?:(?:>=|<=|>|<|=)?\\d+\\.\\d+\\.\\d+)(?: +(?:>=|<=|>|<|=)?\\d+\\.\\d+\\.\\d+)*$"
+        },
+        "commands": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "build": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "test": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "test_file": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "lint_file": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "checks": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "run": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "parser": {
+                "type": "string",
+                "enum": [
+                  "eslint-json",
+                  "tsc",
+                  "vitest-json",
+                  "exit-code"
+                ]
+              },
+              "required": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "run",
+              "parser"
+            ]
+          }
+        },
+        "test_globs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "permissions": {
+          "default": {
+            "deny": []
+          },
+          "type": "object",
+          "properties": {
+            "deny": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "path",
+    "source",
+    "ref",
+    "hash",
+    "project"
+  ]
+}

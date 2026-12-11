@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createRun, type Env } from '../src/cli/commands.js';
+import { createRun, listRuns, type Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
 import type { PlanOutput, Run } from '../src/config/schemas.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { branchDiff, commitAll } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
+import { recordRepo } from '../src/cli/panel.js';
 import { createApp, type LessonView } from '../src/server/app.js';
 import { costSummary } from '../src/server/costs.js';
 import { makeRepo, testAuthor } from './helpers/git-repo.js';
@@ -283,6 +284,82 @@ describe('panel server', () => {
     expect(retired.meta).toMatchObject({ status: 'retired', retired_reason: 'descartada no painel' });
     const after = (await (await call(app, '/api/lessons')).json()) as LessonView[];
     expect(after.map((l) => l.meta.status)).toEqual(['active', 'retired']);
+  });
+
+  it('offers the known repositories, proposes only in one of them, and serves the doctor checklist', async () => {
+    const other = makeRepo({ 'package.json': '{}' });
+    try {
+      recordRepo(home, other, new Date('2026-12-10T10:00:00Z'));
+      createRun(env, { prompt: 'x', repo, pipeline: 'plan-only' });
+      const checks = async (target?: string) => [{ name: 'gitleaks', ok: false, detail: `não encontrado (${target})`, fix: 'brew install gitleaks' }];
+      const app = appWith({ checks });
+      const info = (await (await call(app, '/api/info')).json()) as { repo: string; repos: string[]; details: { via: string }[] };
+      expect(info.repo).toBe(repo);
+      expect(info.repos).toEqual([repo, other]);
+      expect(info.details.map((d) => d.via)).toEqual(['run', 'session']);
+
+      expect((await post(app, '/api/intent', { prompt: 'revisa meu código', repo: '/etc' })).status).toBe(400);
+      const proposal = (await (await post(app, '/api/intent', { prompt: 'revisa meu código', repo: other })).json()) as { repo: string };
+      expect(proposal.repo).toBe(other);
+
+      const doctor = (await (await call(app, '/api/doctor')).json()) as { repo: string; checks: { name: string; detail: string }[] };
+      expect(doctor.repo).toBe(repo);
+      expect(doctor.checks).toEqual([{ name: 'gitleaks', ok: false, detail: `não encontrado (${repo})`, fix: 'brew install gitleaks' }]);
+      let calls = 0;
+      const counted = appWith({ checks: async () => (calls++, []) });
+      await call(counted, '/api/doctor');
+      await call(counted, '/api/doctor');
+      expect(calls).toBe(1);
+      const fresh = (await (await call(counted, '/api/doctor?fresh=1')).json()) as { panel: { port: number; version: string } };
+      expect(calls).toBe(2);
+      expect(fresh.panel.port).toBe(PORT);
+      expect(fresh.panel.version).toMatch(/\S/);
+      expect((await call(appWith(), '/api/doctor')).status).toBe(501);
+      let stopped = 0;
+      const stoppable = appWith({ shutdown: () => void stopped++ });
+      expect(await (await call(stoppable, '/runs/0001')).text()).toMatch(/<meta name="orc-version" content="[^"]+">/);
+      expect((await post(stoppable, '/api/shutdown', {})).status).toBe(202);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(stopped).toBe(1);
+      expect((await call(stoppable, '/api/shutdown', { method: 'POST', headers: { 'x-orc-token': 'wrong' } })).status).toBe(401);
+      expect((await post(appWith(), '/api/shutdown', {})).status).toBe(501);
+      expect((await post(app, '/api/project/adopt', { repo: '/etc', mode: 'machine' })).status).toBe(400);
+      expect((await post(app, '/api/project/adopt', { repo: other, mode: 'everyone' })).status).toBe(400);
+      expect(((await (await post(app, '/api/project/adopt', { repo: other, mode: 'machine' })).json()) as { branch: string | null }).branch).toBeNull();
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('offers the knowledge bases of a known repository and takes the links chosen for a run', async () => {
+    const write = (path: string, text: string) => {
+      mkdirSync(join(repo, path, '..'), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    };
+    write('.orchestrator/knowledge/doacao/base.yaml', 'id: doacao\ntitle: Regras de doação\nowner: tesouraria\nreviewed_at: 2026-10-01\ndefault: true\ngates: [plan, review]\n');
+    write('.orchestrator/knowledge/doacao/r-01.md', '---\nid: R-01\ntitle: Never delete a donation\ntype: rule\nstatus: active\n---\nReverse it.\n');
+    write('.orchestrator/knowledge/broken/base.yaml', 'id: broken\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: repo });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'knowledge'], { cwd: repo });
+    const app = appWith({ defaultRepo: repo });
+
+    expect((await app.request(`http://${HOST}/api/knowledge`, { headers: { host: HOST } })).status).toBe(401);
+    expect((await call(app, '/api/knowledge?repo=/etc')).status).toBe(400);
+    const catalog = (await (await call(app, `/api/knowledge?repo=${encodeURIComponent(repo)}`)).json()) as {
+      repo: string;
+      bases: { id: string; default: boolean; gates: string[]; entries: number; tokens: number }[];
+      problems: { path: string }[];
+    };
+    expect(catalog.repo).toBe(repo);
+    expect(catalog.bases.map((b) => [b.id, b.default, b.gates, b.entries])).toEqual([['doacao', true, ['plan', 'review'], 1]]);
+    expect(catalog.problems.map((p) => p.path)).toEqual(['.orchestrator/knowledge/broken/base.yaml']);
+
+    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: 'doacao', gate: 'deliver' }] })).status).toBe(400);
+    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: '../etc', gate: 'plan' }] })).status).toBe(400);
+    const refused = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: 'broken', gate: 'plan' }] });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain('não declarada');
+    expect(listRuns(env, 10)).toEqual([]);
   });
 });
 

@@ -15,6 +15,26 @@ export function Link({ to, children, className = '', title }: { to: string; chil
   );
 }
 
+// The Orchestrator mark: three gates in a row and the review-fix loop. Below 28px it switches to heavier
+// strokes and wider spacing so the loop still reads in the sidebar and as a favicon (ui/src/favicon.svg).
+const MARK = {
+  large: { x: 15, ys: [9, 24, 39], r: 5.5, spine: 3.5, loop: 'M20 25 C39 25 39 39 21 39', stroke: 4 },
+  small: { x: 12, ys: [7, 24, 41], r: 6, spine: 4.5, loop: 'M18 24 C45 24 45 41 19 41', stroke: 6 },
+};
+
+export function Logo({ size = 22 }: { size?: number }) {
+  const m = size < 28 ? MARK.small : MARK.large;
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" role="img" aria-label="Orchestrator" className="shrink-0 text-fg">
+      <path d={`M${m.x} ${m.ys[0]} V${m.ys[2]}`} stroke="currentColor" strokeWidth={m.spine} />
+      <path d={m.loop} className="stroke-accent-strong" strokeWidth={m.stroke} strokeLinecap="round" />
+      {m.ys.map((y) => (
+        <circle key={y} cx={m.x} cy={y} r={m.r} fill="currentColor" />
+      ))}
+    </svg>
+  );
+}
+
 export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
   return <span className={`inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-medium ${TONE_CLASS[tone]}`}>{children}</span>;
 }

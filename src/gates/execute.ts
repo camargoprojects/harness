@@ -1,6 +1,7 @@
 import { ExecuteOutputSchema, PlanOutputSchema, parseArtifact, toJsonSchema, type PlanOutput, type Subtask } from '../config/schemas.js';
 import type { GateContext, GateHandler, GateOutcome } from '../maestro/engine.js';
 import { commitAll } from '../maestro/workspace.js';
+import { projectCommandsBlock } from './checks.js';
 import { addAdvisor, callClaude, failureReason, usageTokens, type AdvisorUse, type GateDeps } from './llm.js';
 import { replanSubtask } from './plan.js';
 import { addTokens } from '../maestro/engine.js';
@@ -20,7 +21,7 @@ export function guidanceBlock(guidance: string[] | undefined): string[] {
   return ['', '## Guidance from the human reviewer (follow it)', ...guidance.map((g) => `- ${g}`)];
 }
 
-export function subtaskPrompt(plan: PlanOutput, subtask: Subtask, guidance?: string[]): string {
+export function subtaskPrompt(plan: PlanOutput, subtask: Subtask, guidance?: string[], project: string[] = []): string {
   return [
     `Implement subtask ${subtask.id} of this plan.`,
     '',
@@ -33,6 +34,7 @@ export function subtaskPrompt(plan: PlanOutput, subtask: Subtask, guidance?: str
     '```json',
     JSON.stringify(subtask, null, 2),
     '```',
+    ...project,
     ...guidanceBlock(guidance),
   ].join('\n');
 }
@@ -64,7 +66,8 @@ export function executeGate(deps: GateDeps): GateHandler {
 
       const call = await callClaude(ctx, deps, {
         gate: 'execute',
-        prompt: subtaskPrompt(plan, subtask, run.guidance),
+        // The session continues with --resume, so the commands are said once, in its first prompt.
+        prompt: subtaskPrompt(plan, subtask, run.guidance, progress.session_id ? [] : projectCommandsBlock(deps.flavor)),
         jsonSchema,
         gateSpentUsd: cost,
         ...(progress.session_id ? { resume: progress.session_id } : {}),

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, type RunView } from '../api';
 import { Button, ErrorNote, inputClass } from '../components';
+import { projectApprovalCommands } from '../lib/format';
 
 // The decisions a person can take on a run, by state (same rules as the CLI).
 export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }) {
@@ -22,9 +23,25 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
   };
 
   const canAbort = !['succeeded', 'failed', 'aborted'].includes(run.status);
+  const commands = projectApprovalCommands(run);
   return (
     <div className="space-y-2">
-      {run.pause && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>}
+      {commands ? (
+        <div className="space-y-1.5 text-sm">
+          <p className="text-warn">
+            O repositório pede estes comandos em <code className="font-mono">.orchestrator/flavor.yaml</code>. Aprove para esta máquina rodá-los; uma mudança no arquivo pede de novo.
+          </p>
+          <ul className="space-y-1">
+            {commands.map((c) => (
+              <li key={c} className="rounded-md border border-line bg-canvas px-2.5 py-1 font-mono text-[12px] text-fg">
+                {c}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        run.pause && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>
+      )}
       {run.status === 'awaiting_approval' && (
         <div className="flex flex-wrap items-center gap-2">
           <input className={inputClass} placeholder="Nota (opcional)" value={text} onChange={(e) => setText(e.target.value)} />

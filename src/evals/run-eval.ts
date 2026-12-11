@@ -165,8 +165,9 @@ export async function runBaseline(env: Env, options: BaselineOptions = {}, signa
       allowedTools: ['Read', 'Edit', 'Write', 'Grep', 'Glob', ...flavor.permissions.allow],
       disallowedTools: flavor.permissions.deny,
       timeoutMs: env.config.gate_timeout_min * 60_000,
-      // Auto memory off so test repositories never write into the developer's memory folder.
-      env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' },
+      // Auto memory off so test repositories never write into the developer's memory folder; the
+      // baseline flag keeps the plugin's session hook (build, panel) out of these sessions.
+      env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ORCHESTRATOR_BASELINE: '1' },
       ...(signal ? { signal } : {}),
     });
     const durationS = (env.now().getTime() - started) / 1000;

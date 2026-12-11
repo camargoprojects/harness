@@ -43,6 +43,31 @@
         "minLength": 1
       }
     },
+    "knowledge": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "base": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "gate": {
+            "type": "string",
+            "enum": [
+              "plan",
+              "execute",
+              "review"
+            ]
+          }
+        },
+        "required": [
+          "base",
+          "gate"
+        ],
+        "additionalProperties": false
+      }
+    },
     "created_at": {
       "type": "string",
       "format": "date-time",

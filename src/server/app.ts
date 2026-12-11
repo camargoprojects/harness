@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
@@ -12,12 +12,17 @@ import {
   drive,
   guide,
   listRuns,
+  adoptProject,
   resume,
+  shareLesson,
   type Env,
   type RunArgs,
 } from '../cli/commands.js';
+import type { CheckResult } from '../cli/doctor.js';
 import { proposeRequest } from '../cli/intent.js';
-import { RequestSchema, type Run } from '../config/schemas.js';
+import { harnessVersion, knownRepoDetails, type KnownRepo } from '../cli/panel.js';
+import { KnowledgeEdgeSchema, RequestSchema, type Run } from '../config/schemas.js';
+import { knowledgeCatalog } from '../knowledge/knowledge.js';
 import { approveLesson, listLessons, retireLesson, type Lesson, type LessonMeta } from '../lessons/lessons.js';
 import { loadPipeline } from '../maestro/pipeline.js';
 import { branchDiff, worktreeDiff } from '../maestro/workspace.js';
@@ -37,8 +42,13 @@ export interface ServerDeps {
   // Random per `orc serve`; the panel gets it inside the HTML it is served.
   token: string;
   uiDir?: string;
-  // Repository for runs started from the panel when the request names none (`orc serve --repo`, or its cwd).
+  // Repository for runs started from the panel when the request names none (`orc serve --repo`, or its
+  // cwd when that is a repository). Without it, the most recent known repository is the default.
   defaultRepo?: string;
+  // `orc doctor` checks, for the panel's checklist; with a repository, its CLAUDE.md is measured too.
+  checks?: (repo?: string) => Promise<CheckResult[]>;
+  // Stops this server; asked by `orc panel` when a newer build of the harness exists.
+  shutdown?: () => void;
   pollMs?: number;
   driveFn?: typeof drive;
 }
@@ -49,6 +59,8 @@ const FILE_NAME = /^[A-Za-z0-9][\w.-]*$/;
 const PIPELINE_ID = /^[a-z][a-z-]*$/;
 const TERMINAL: Run['status'][] = ['succeeded', 'failed', 'aborted'];
 const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+const DOCTOR_TTL_MS = 5 * 60_000;
+
 
 const NewRunSchema = z.object({
   prompt: z.string().trim().min(1).optional(),
@@ -59,9 +71,12 @@ const NewRunSchema = z.object({
   acceptance: z.array(z.string().min(1)).default([]),
   budget: z.number().positive().optional(),
   target: z.enum(['commits', 'worktree']).optional(),
+  // The links chosen in the knowledge map; absent = the defaults.
+  knowledge: z.array(KnowledgeEdgeSchema).max(300).optional(),
 });
 const IntentSchema = z.object({
   prompt: z.string().trim().min(1),
+  repo: z.string().min(1).optional(),
   pipeline: z.enum(['feature', 'plan-only', 'review-only']).optional(),
 });
 const NoteSchema = z.object({ note: z.string().optional() });
@@ -69,6 +84,7 @@ const Patterns = z.array(z.string().trim().min(1).max(200)).max(20).default([]);
 const ApproveLessonSchema = z.object({ globs: Patterns, keywords: Patterns });
 const RetireLessonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 const GuideSchema = z.object({ text: z.string().trim().min(1) });
+const AdoptSchema = z.object({ repo: z.string().min(1), mode: z.enum(['team', 'machine']) });
 
 const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
@@ -93,6 +109,10 @@ class Driver {
     private readonly env: Env,
     private readonly driveFn: typeof drive,
   ) {}
+
+  activeRun(): string | undefined {
+    return this.active.keys().next().value;
+  }
 
   busyWith(repo: string): string | undefined {
     for (const [runId, entry] of this.active) if (entry.repo === repo) return runId;
@@ -124,6 +144,9 @@ class Driver {
 export function createApp(deps: ServerDeps): Hono {
   const { env } = deps;
   const app = new Hono();
+  const startedAt = env.now().toISOString();
+  // The build this process runs; the files in dist/ may be newer after an update.
+  const version = harnessVersion(env.harnessRoot);
   const driver = new Driver(env, deps.driveFn ?? drive);
   const hosts = new Set([`127.0.0.1:${deps.port}`, `localhost:${deps.port}`]);
   const origins = new Set([...hosts].map((h) => `http://${h}`));
@@ -257,7 +280,92 @@ export function createApp(deps: ServerDeps): Hono {
     }
   });
 
-  app.get('/api/info', (c) => c.json({ repo: deps.defaultRepo ?? null }));
+  // Turns the lesson into a branch (and a pull request, when possible) in its repository.
+  app.post('/api/lessons/:id/share', (c) => {
+    const id = lessonId(c);
+    if (!id) return c.json({ error: 'lesson not found' }, 404);
+    try {
+      return c.json(shareLesson(env, id));
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  const repoDetails = (): KnownRepo[] => {
+    const known = knownRepoDetails(env.home, listRuns(env, Number.MAX_SAFE_INTEGER));
+    if (!deps.defaultRepo) return known;
+    const fixed = known.find((r) => r.path === deps.defaultRepo) ?? {
+      path: deps.defaultRepo,
+      name: basename(deps.defaultRepo),
+      used_at: startedAt,
+      via: 'session' as const,
+      run_id: null,
+    };
+    return [fixed, ...known.filter((r) => r.path !== deps.defaultRepo)];
+  };
+  const repos = (): string[] => repoDetails().map((r) => r.path);
+
+  app.get('/api/info', (c) => {
+    const details = repoDetails();
+    return c.json({ repo: details[0]?.path ?? null, repos: details.map((r) => r.path), details });
+  });
+
+  let lastChecks: { repo: string | undefined; at: number; checks: CheckResult[] } | undefined;
+
+  // A server whose code is older than dist/ serves a UI it cannot answer: `orc panel` asks it to stop
+  // and starts the new build, but never while this server drives a run.
+  app.post('/api/shutdown', (c) => {
+    if (!deps.shutdown) return c.json({ error: 'shutdown not available' }, 501);
+    const busy = driver.activeRun();
+    if (busy) return c.json({ error: `Driving run ${busy}` }, 409);
+    setTimeout(deps.shutdown, 50);
+    return c.json({ stopping: true }, 202);
+  });
+
+  // Only a repository the panel offered; the file is written in the checkout or proposed as a branch.
+  app.post('/api/project/adopt', async (c) => {
+    const input = await body(c, AdoptSchema);
+    if (input instanceof Response) return input;
+    if (!repos().includes(input.repo)) return c.json({ error: `Unknown repository: ${input.repo}` }, 400);
+    try {
+      const adoption = adoptProject(env, input.repo, input.mode);
+      lastChecks = undefined;
+      return c.json(adoption);
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  // Every knowledge base declared in a repository the panel offered, as committed at HEAD: the choices
+  // of the knowledge map. Broken files come as problems, never as bases.
+  app.get('/api/knowledge', (c) => {
+    const known = repos();
+    const asked = c.req.query('repo');
+    if (asked && !known.includes(asked)) return c.json({ error: `Unknown repository: ${asked}` }, 400);
+    const repo = asked ?? known[0];
+    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
+    try {
+      return c.json({ repo, ...knowledgeCatalog(repo, 'HEAD') });
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  // The checks run commands (gh may reach the network), so the result is kept a few minutes.
+  app.get('/api/doctor', async (c) => {
+    if (!deps.checks) return c.json({ error: 'checks not available' }, 501);
+    const repo = repos()[0];
+    const now = env.now().getTime();
+    if (c.req.query('fresh') || !lastChecks || lastChecks.repo !== repo || now - lastChecks.at > DOCTOR_TTL_MS) {
+      lastChecks = { repo, at: now, checks: await deps.checks(repo) };
+    }
+    return c.json({
+      repo: repo ?? null,
+      checked_at: new Date(lastChecks.at).toISOString(),
+      checks: lastChecks.checks,
+      panel: { started_at: startedAt, version, port: deps.port },
+    });
+  });
 
   app.get('/api/costs', (c) => c.json(costSummary(listRuns(env, Number.MAX_SAFE_INTEGER), env.now())));
 
@@ -283,9 +391,13 @@ export function createApp(deps: ServerDeps): Hono {
   app.post('/api/intent', async (c) => {
     const input = await body(c, IntentSchema);
     if (input instanceof Response) return input;
-    if (!deps.defaultRepo) return c.json({ error: 'No repository: start the panel with `orc serve --repo <path>`.' }, 400);
+    const known = repos();
+    // Only a repository the panel offered: a typed path never reaches git from here.
+    if (input.repo && !known.includes(input.repo)) return c.json({ error: `Unknown repository: ${input.repo}` }, 400);
+    const repo = input.repo ?? known[0];
+    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
     try {
-      return c.json(proposeRequest(env, { prompt: input.prompt, repo: deps.defaultRepo, ...(input.pipeline ? { pipeline: input.pipeline } : {}) }));
+      return c.json(proposeRequest(env, { prompt: input.prompt, repo, ...(input.pipeline ? { pipeline: input.pipeline } : {}) }));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -294,8 +406,8 @@ export function createApp(deps: ServerDeps): Hono {
   app.post('/api/runs', async (c) => {
     const input = await body(c, NewRunSchema);
     if (input instanceof Response) return input;
-    const repo = input.repo ?? deps.defaultRepo;
-    if (!repo) return c.json({ error: 'No repository: start the panel with `orc serve --repo <path>`.' }, 400);
+    const repo = input.repo ?? repos()[0];
+    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
     const busy = driver.busyWith(repo);
     if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
     try {
@@ -308,6 +420,7 @@ export function createApp(deps: ServerDeps): Hono {
         ...(input.budget ? { budget: input.budget } : {}),
         ...(input.acceptance.length ? { acceptance: input.acceptance } : {}),
         ...(input.target ? { target: input.target } : {}),
+        ...(input.knowledge ? { knowledge: input.knowledge } : {}),
       };
       return startIfFree(c, createRun(env, args));
     } catch (error) {
@@ -365,7 +478,10 @@ export function createApp(deps: ServerDeps): Hono {
   app.get('*', (c) => {
     const index = deps.uiDir ? join(deps.uiDir, 'index.html') : '';
     if (!index || !existsSync(index)) return c.text('Panel not built: run `npm run build:ui`.', 404);
-    const html = readFileSync(index, 'utf8').replace('</head>', `<meta name="orc-token" content="${deps.token}"></head>`);
+    const html = readFileSync(index, 'utf8').replace(
+      '</head>',
+      `<meta name="orc-version" content="${version}"><meta name="orc-token" content="${deps.token}"></head>`,
+    );
     return c.html(html, 200, { 'cache-control': 'no-store' });
   });
 

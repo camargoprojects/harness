@@ -59,6 +59,8 @@ export interface RunnerResult {
   exitCode: number | null;
   timedOut: boolean;
   aborted: boolean;
+  // Time the machine slept during the session (not counted against the timeout).
+  sleptMs?: number;
 }
 
 // Builds the argv for `claude -p`. The prompt goes through stdin, never through argv or a shell.
@@ -112,6 +114,19 @@ export function parseInit(message: StreamMessage): InitInfo {
 export type ClaudeBinary = [command: string, ...prefixArgs: string[]];
 
 const KILL_GRACE_MS = 5_000;
+const HEARTBEAT_MS = 5_000;
+
+// No JS runs while the machine sleeps, so a heartbeat tick that arrives far later than scheduled
+// means the machine was asleep in between. Returns the time it slept, or 0.
+export function sleptBetween(previousTick: number, now: number, intervalMs = HEARTBEAT_MS): number {
+  const late = now - previousTick - intervalMs;
+  return late > 3 * intervalMs ? late : 0;
+}
+
+// How much longer the session may run once its timer fires: the timeout counts awake time only.
+export function awakeTimeLeft(timeoutMs: number, elapsedMs: number, sleptMs: number): number {
+  return Math.max(0, timeoutMs - (elapsedMs - sleptMs));
+}
 
 export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = ['claude']): Promise<RunnerResult> {
   const [command, ...prefix] = binary;
@@ -132,12 +147,29 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
     child.kill('SIGTERM');
     setTimeout(() => child.exitCode === null && child.kill('SIGKILL'), KILL_GRACE_MS).unref();
   };
-  const timer = options.timeoutMs
-    ? setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, options.timeoutMs)
-    : undefined;
+  // Sleep does not count against the gate's time: after waking, the session goes on (M2-17: two eval
+  // runs were cut by the timeout while the Mac slept, although claude itself resumed on wake).
+  const started = Date.now();
+  let slept = 0;
+  let lastTick = started;
+  const tick = () => {
+    const now = Date.now();
+    slept += sleptBetween(lastTick, now);
+    lastTick = now;
+  };
+  const heartbeat = setInterval(tick, HEARTBEAT_MS);
+  heartbeat.unref();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (ms: number) => {
+    timer = setTimeout(() => {
+      tick();
+      const left = awakeTimeLeft(options.timeoutMs ?? 0, Date.now() - started, slept);
+      if (left > 0) return arm(left);
+      timedOut = true;
+      stop();
+    }, ms);
+  };
+  if (options.timeoutMs) arm(options.timeoutMs);
   const onAbort = () => {
     aborted = true;
     stop();
@@ -171,6 +203,7 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
     child.on('error', () => resolve(null));
   });
   if (timer) clearTimeout(timer);
+  clearInterval(heartbeat);
   options.signal?.removeEventListener('abort', onAbort);
 
   const errors = Array.isArray(result?.errors) ? result.errors.map(String) : [];
@@ -198,6 +231,7 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
     exitCode,
     timedOut,
     aborted,
+    ...(slept > 0 ? { sleptMs: slept } : {}),
   };
 }
 

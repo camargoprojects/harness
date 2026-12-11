@@ -1,6 +1,6 @@
 import { VerifySchema, parseArtifact, type Verify } from '../config/schemas.js';
 import type { GateHandler } from '../maestro/engine.js';
-import { modifiedExistingTests, runCheck } from './checks.js';
+import { changedProjectFiles, modifiedExistingTests, runCheck } from './checks.js';
 import type { GateDeps } from './llm.js';
 
 export function verifyFingerprints(verify: Verify, iteration: number): string[] {
@@ -26,12 +26,14 @@ export function verifyGate(deps: GateDeps): GateHandler {
       checks.push(await runCheck(check, run.worktree));
     }
     const tests_modified = modifiedExistingTests(run.worktree, run.base, deps.flavor.test_globs, run.target);
+    const project_modified = changedProjectFiles(run.worktree, run.base, run.target);
     const verify = parseArtifact(
       VerifySchema,
       {
-        all_green: checks.every((c) => c.status === 'pass') && tests_modified.length === 0,
+        all_green: checks.every((c) => c.status === 'pass') && tests_modified.length === 0 && project_modified.length === 0,
         checks,
         tests_modified,
+        ...(project_modified.length ? { project_modified } : {}),
       },
       'verify.json',
     );

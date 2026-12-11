@@ -1,22 +1,41 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { personalSkillNames } from '../config/assembler.js';
 import { loadConfig, orchestratorHome, type OrchestratorConfig } from '../config/config.js';
 import { detectFlavor, flavorRef, loadFlavor, type Flavor } from '../config/flavor.js';
-import { parseArtifact, type ReviewTarget, type Run } from '../config/schemas.js';
+import {
+  PROJECT_DIR,
+  PROJECT_FILE,
+  excludeProjectDir,
+  projectSkeleton,
+  projectState,
+  approvalReason,
+  approveProject,
+  engineVersion,
+  mergeFlavor,
+  needsApproval,
+  parseProjectFile,
+  projectHash,
+  readProjectFile,
+  satisfies,
+} from '../config/project.js';
+import { KnowledgeSnapshotSchema, ProjectArtifactSchema, type KnowledgeEdge, RepoLessonsSchema, parseArtifact, type ProjectArtifact, type ReviewTarget, type Run } from '../config/schemas.js';
 import { loadTask } from '../evals/tasks.js';
+import { REPO_LESSONS_DIR, findLesson, lessonText, readRepoLessons, retireLesson } from '../lessons/lessons.js';
+import { readKnowledge } from '../knowledge/knowledge.js';
 import { buildHandlers } from '../gates/index.js';
-import type { GhFn } from '../gates/deliver.js';
+import { gh, type GhFn } from '../gates/deliver.js';
 import type { ClaudeFn } from '../gates/llm.js';
 import { Maestro, releasePause } from '../maestro/engine.js';
 import { defaultGuards } from '../maestro/guards.js';
 import { loadPipeline } from '../maestro/pipeline.js';
 import { RunStore } from '../maestro/run-store.js';
-import { RepoLock, branchName, git, removeWorktree, reviewTarget, worktreePath } from '../maestro/workspace.js';
+import { RepoLock, branchName, commitAll, createWorktree, git, removeWorktree, reviewTarget, worktreePath } from '../maestro/workspace.js';
 import { runClaude } from '../runner/gate-runner.js';
+import { caffeinate, type KeepAwake } from './awake.js';
 import { notifyRun, osascriptNotifier, type Notifier } from './notify.js';
 
 export const harnessRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -29,6 +48,7 @@ export interface Env {
   claude: ClaudeFn;
   gh?: GhFn;
   notify?: Notifier;
+  keepAwake?: KeepAwake;
   print: (text: string) => void;
   now: () => Date;
 }
@@ -41,14 +61,27 @@ export function defaultEnv(print: (text: string) => void = console.log): Env {
     config: loadConfig(join(home, 'config.yaml')),
     store: new RunStore(join(home, 'runs')),
     claude: (options) => runClaude(options),
-    ...(process.platform === 'darwin' ? { notify: osascriptNotifier } : {}),
+    ...(process.platform === 'darwin' ? { notify: osascriptNotifier, keepAwake: caffeinate } : {}),
     print,
     now: () => new Date(),
   };
 }
 
+// The engine flavor plus what the project's .orchestrator/flavor.yaml added, as read when the run was created.
 function flavorForRun(env: Env, run: Run): Flavor {
-  return loadFlavor(join(env.harnessRoot, 'flavors', run.flavor.split('@')[0]!));
+  const flavor = loadFlavor(join(env.harnessRoot, 'flavors', run.flavor.split('@')[0]!));
+  return mergeFlavor(flavor, projectOf(env, run)?.project ?? null);
+}
+
+function projectOf(env: Env, run: Run): ProjectArtifact | null {
+  if (!env.store.listArtifacts(run.run_id).includes('project.json')) return null;
+  return parseArtifact(ProjectArtifactSchema, env.store.readArtifact(run.run_id, 'project.json'), 'project.json');
+}
+
+function engineFlavor(env: Env, id: string): Flavor {
+  const dir = join(env.harnessRoot, 'flavors', id);
+  if (!existsSync(join(dir, 'flavor.yaml'))) throw new Error(`${PROJECT_FILE} extends "${id}", which is not a flavor of this harness`);
+  return loadFlavor(dir);
 }
 
 // Runs the Maestro on a run while holding the repo lock; Ctrl-C or `orc abort` stops the active session.
@@ -56,8 +89,14 @@ function flavorForRun(env: Env, run: Run): Flavor {
 export async function drive(env: Env, runId: string, signal?: AbortSignal): Promise<Run> {
   const run = env.store.load(runId);
   const flavor = flavorForRun(env, run);
+  const project = projectOf(env, run);
+  // Defense in depth: the project's commands never run on a machine that has not approved them.
+  if (project && needsApproval(env.home, project) && (run.status === 'queued' || run.status === 'running')) {
+    return pauseForProject(env, run, project);
+  }
   const pipeline = loadPipeline(join(env.harnessRoot, 'pipelines', `${run.pipeline.split('@')[0]}.yaml`));
   const lock = RepoLock.acquire(env.home, run.repo, run.run_id);
+  const release = env.keepAwake?.();
   const controller = new AbortController();
   const onSignal = () => controller.abort();
   process.once('SIGINT', onSignal);
@@ -89,6 +128,7 @@ export async function drive(env: Env, runId: string, signal?: AbortSignal): Prom
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     signal?.removeEventListener('abort', onSignal);
+    release?.();
     lock.release();
   }
 }
@@ -104,6 +144,8 @@ export interface RunArgs {
   pipeline?: 'feature' | 'plan-only' | 'review-only';
   // review-only: force what to review; by default reviewTarget decides.
   target?: ReviewTarget;
+  // Knowledge links for this run (base -> gate); absent = each default base as its base.yaml declares.
+  knowledge?: KnowledgeEdge[];
 }
 
 export function createRun(env: Env, args: RunArgs): Run {
@@ -113,18 +155,33 @@ export function createRun(env: Env, args: RunArgs): Run {
   const prompt = args.prompt ?? task?.prompt ?? (args.pipeline === 'review-only' ? 'Review the changes on this branch.' : undefined);
   if (!prompt) throw new Error('Give a prompt or --task');
 
-  const flavor = detectFlavor(join(env.harnessRoot, 'flavors'), repo);
-  if (!flavor) throw new Error(`No flavor matches ${repo}`);
-
   const pipeline = args.pipeline ?? 'feature';
   // plan-only and review-only read the user's checkout in place; only feature gets a worktree.
   const inPlace = pipeline !== 'feature';
   const current = git(repo, ['branch', '--show-current']);
   const base = args.base ?? (pipeline === 'review-only' ? 'main' : current);
+
+  const projectSource = readProjectFile(repo, base || 'HEAD');
+  const project = projectSource ? parseProjectFile(projectSource.text) : null;
+  if (project?.requires && !satisfies(project.requires, engineVersion(env.harnessRoot))) {
+    throw new Error(`${PROJECT_FILE} requires harness ${project.requires}; this one is ${engineVersion(env.harnessRoot)}`);
+  }
+  const flavor = project?.extends ? engineFlavor(env, project.extends) : detectFlavor(join(env.harnessRoot, 'flavors'), repo);
+  if (!flavor) throw new Error(`No flavor matches ${repo}`);
+  mergeFlavor(flavor, project);
   const target = pipeline === 'review-only' ? (args.target ?? reviewTarget(repo, base)) : undefined;
   if (pipeline === 'review-only' && !target) {
     throw new Error(`Nothing to review: no uncommitted changes and HEAD has no commits beyond ${base}`);
   }
+  const baseCommit = (() => {
+    try {
+      return git(repo, ['rev-parse', `${base || 'HEAD'}^{commit}`]);
+    } catch {
+      return null;
+    }
+  })();
+  // Read before the run exists: a link to an undeclared base refuses the request without leaving a run behind.
+  const knowledge = baseCommit ? readKnowledge(repo, baseCommit, args.knowledge) : null;
   const runId = env.store.nextRunId();
   const now = env.now().toISOString();
   const run: Run = {
@@ -160,9 +217,33 @@ export function createRun(env: Env, args: RunArgs): Run {
     // Only an explicit --mode goes in the request; otherwise intake decides.
     ...(args.mode ? { mode: args.mode } : {}),
     acceptance: [...(task?.acceptance ?? []), ...(args.acceptance ?? [])],
+    ...(args.knowledge ? { knowledge: args.knowledge } : {}),
     created_at: now,
   });
-  return run;
+  const repoLessons = baseCommit ? readRepoLessons(repo, baseCommit) : [];
+  if (baseCommit && repoLessons.length) {
+    const lessons = repoLessons.map(({ id, meta, body }) => ({ id, meta, body }));
+    env.store.writeArtifact(runId, 'repo-lessons.json', parseArtifact(RepoLessonsSchema, { ref: baseCommit, lessons }, 'repo-lessons.json'));
+  }
+  if (knowledge && (knowledge.bases.length || knowledge.removed.length || knowledge.problems.length)) {
+    env.store.writeArtifact(runId, 'knowledge.json', parseArtifact(KnowledgeSnapshotSchema, knowledge, 'knowledge.json'));
+  }
+  if (!projectSource || !project) return run;
+  const artifact = parseArtifact(
+    ProjectArtifactSchema,
+    { path: PROJECT_FILE, source: projectSource.source, ref: projectSource.ref, hash: projectHash(projectSource.text), project },
+    'project.json',
+  );
+  env.store.writeArtifact(runId, 'project.json', artifact);
+  return needsApproval(env.home, artifact) ? pauseForProject(env, run, artifact) : run;
+}
+
+function pauseForProject(env: Env, run: Run, project: ProjectArtifact): Run {
+  const reason = approvalReason(project.project);
+  const paused: Run = { ...run, status: 'awaiting_approval', current_gate: 'intake', pause: { kind: 'approval', reason }, updated_at: env.now().toISOString() };
+  env.store.save(paused);
+  env.store.appendEvent(run.run_id, 'approval.requested', { reason, resume_at: 'intake' }, 'intake');
+  return paused;
 }
 
 export function harnessSha(root: string): string | undefined {
@@ -223,6 +304,9 @@ export function approve(env: Env, runId: string, decision: 'approved' | 'rejecte
   const run = env.store.load(runId);
   requireStatus(run, 'awaiting_approval');
   const gate = run.current_gate ?? 'plan';
+  // A pause at intake is the approval of the project's commands: remember it for this machine.
+  const project = gate === 'intake' && decision === 'approved' ? projectOf(env, run) : null;
+  if (project) approveProject(env.home, project.hash, run.repo, env.now());
   run.approvals.push({ gate, by: 'user', decision, ...(note ? { note } : {}), at: env.now().toISOString() });
   const next = decision === 'approved' ? releasePause(run) : { ...run, status: 'aborted' as const };
   env.store.save(next);
@@ -388,4 +472,99 @@ function modeTable(runs: Run[], avg: (v: number[]) => number, fmt: (n: number, d
   const quick = cost('quick') / standard;
   if (Number.isFinite(quick)) lines.push('', `Meta do M1 (quick < 30% do standard): ${Math.round(quick * 100)}% ${quick < 0.3 ? 'atingida' : 'não atingida'}`);
   return lines.join('\n');
+}
+
+export interface SharedLesson {
+  branch: string;
+  base: string;
+  pushed: boolean;
+  pr_url: string | null;
+  note: string | null;
+}
+
+// Moves a lesson from this machine into its repository's .orchestrator/lessons as a reviewed change:
+// a new branch with one commit (made here, never by an agent), pushed with a pull request when the
+// repository has a remote and gh works. It never commits to the developer's current branch.
+export function shareLesson(env: Env, id: string): SharedLesson {
+  const lesson = findLesson(env.home, id, ['candidate', 'active']);
+  const origin = lesson.meta.evidence.runs[0];
+  const repo = lesson.meta.repo ?? (origin && existsSync(env.store.runDir(origin)) ? env.store.load(origin).repo : undefined);
+  if (!repo || !existsSync(repo)) throw new Error(`Lesson "${id}" has no repository to go to (no repo and no origin run)`);
+  const base = git(repo, ['branch', '--show-current']) || git(repo, ['rev-parse', 'HEAD']);
+  const branch = `orchestrator/lesson-${id}`;
+  if (git(repo, ['branch', '--list', branch])) throw new Error(`Branch ${branch} already exists in ${repo}`);
+
+  const worktree = join(env.home, 'worktrees', `lesson-${id}`);
+  createWorktree(repo, worktree, branch, base);
+  let pushed = false;
+  let prUrl: string | null = null;
+  let note: string | null = null;
+  try {
+    const counters = { loaded: 0, helpful: 0, harmful: 0 };
+    // The machine path of the repository means nothing to the rest of the team.
+    const meta = { ...lesson.meta, scope: 'repo', status: 'active' as const, counters };
+    delete meta.repo;
+    mkdirSync(join(worktree, REPO_LESSONS_DIR), { recursive: true });
+    writeFileSync(join(worktree, REPO_LESSONS_DIR, `${id}.md`), lessonText({ meta, body: lesson.body }));
+    commitAll(worktree, `Add harness lesson: ${lesson.meta.title}`, env.config.git_author);
+    const remote = (() => {
+      try {
+        return git(worktree, ['remote', 'get-url', 'origin']);
+      } catch {
+        return '';
+      }
+    })();
+    if (!remote) {
+      note = 'No "origin" remote; the branch was kept locally.';
+    } else {
+      try {
+        git(worktree, ['push', '-u', 'origin', branch]);
+        pushed = true;
+        const body = `Lesson proposed by the Orchestrator retro (runs ${lesson.meta.evidence.runs.join(', ') || '-'}).\n\n${lesson.body}`;
+        prUrl = (env.gh ?? gh)(worktree, ['pr', 'create', '--base', base, '--head', branch, '--title', `Harness lesson: ${lesson.meta.title}`, '--body', body]).trim() || null;
+      } catch (error) {
+        note = `Branch kept locally${pushed ? ' and pushed' : ''}; ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`;
+      }
+    }
+  } finally {
+    removeWorktree(repo, worktree);
+  }
+  retireLesson(env.home, id, `levada para o repositório: branch ${branch}${prUrl ? `, PR ${prUrl}` : pushed ? ' (enviada ao remote)' : ' (só local)'}`);
+  return { branch, base, pushed, pr_url: prUrl, note };
+}
+
+export interface Adoption {
+  mode: 'team' | 'machine';
+  file: string;
+  branch: string | null;
+  note: string | null;
+}
+
+// team: proposes .orchestrator/flavor.yaml as a branch with one commit (like any reviewed change);
+// machine: writes it in the checkout and keeps .orchestrator/ out of git with .git/info/exclude.
+export function adoptProject(env: Env, repoPath: string, mode: Adoption['mode']): Adoption {
+  const repo = resolve(repoPath);
+  if (projectState(repo) !== 'absent') throw new Error(`${PROJECT_FILE} already exists in ${repo}`);
+  const flavor = detectFlavor(join(env.harnessRoot, 'flavors'), repo);
+  if (!flavor) throw new Error(`No flavor matches ${repo}`);
+  const text = projectSkeleton(flavor.id, engineVersion(env.harnessRoot));
+  if (mode === 'machine') {
+    mkdirSync(join(repo, PROJECT_DIR), { recursive: true });
+    writeFileSync(join(repo, PROJECT_FILE), text);
+    excludeProjectDir(repo);
+    return { mode, file: join(repo, PROJECT_FILE), branch: null, note: null };
+  }
+  const base = git(repo, ['branch', '--show-current']) || git(repo, ['rev-parse', 'HEAD']);
+  const branch = 'orchestrator/adopt';
+  if (git(repo, ['branch', '--list', branch])) throw new Error(`Branch ${branch} already exists in ${repo}`);
+  const worktree = join(env.home, 'worktrees', `adopt-${env.now().getTime()}`);
+  createWorktree(repo, worktree, branch, base);
+  try {
+    mkdirSync(join(worktree, PROJECT_DIR), { recursive: true });
+    writeFileSync(join(worktree, PROJECT_FILE), text);
+    commitAll(worktree, 'Adopt the Orchestrator harness (.orchestrator/flavor.yaml)', env.config.git_author);
+  } finally {
+    removeWorktree(repo, worktree);
+  }
+  return { mode, file: PROJECT_FILE, branch, note: `Merge ${branch} into ${base} to adopt it for the team.` };
 }

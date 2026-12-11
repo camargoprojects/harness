@@ -1,4 +1,6 @@
+import type { CheckResult } from '../../src/cli/doctor.js';
 import type { PipelineId, Proposal } from '../../src/cli/intent.js';
+import type { KnownRepo } from '../../src/cli/panel.js';
 import type { GateId, OrcEvent, ReviewTarget, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { LessonView } from '../../src/server/app.js';
@@ -16,6 +18,18 @@ export interface RunDetail {
 export interface BranchDiff {
   diff: string;
   truncated: boolean;
+}
+export interface PanelInfo {
+  repo: string | null;
+  repos: string[];
+  // Absent when an older server build answers.
+  details?: KnownRepo[];
+}
+export interface DoctorReport {
+  repo: string | null;
+  checked_at: string;
+  checks: CheckResult[];
+  panel: { started_at: string; version: string; port: number };
 }
 export interface NewRun {
   prompt?: string;
@@ -58,14 +72,19 @@ export const api = {
   },
   diff: (id: string) => request<BranchDiff>(`/api/runs/${id}/diff`),
   pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
-  info: () => request<{ repo: string | null }>('/api/info'),
+  info: () => request<PanelInfo>('/api/info'),
+  adopt: (repo: string, mode: 'team' | 'machine') =>
+    request<{ mode: string; file: string; branch: string | null; note: string | null }>('/api/project/adopt', { method: 'POST', body: JSON.stringify({ repo, mode }) }),
+  doctor: (fresh = false) => request<DoctorReport>(`/api/doctor${fresh ? '?fresh=1' : ''}`),
   costs: () => request<CostSummary>('/api/costs'),
   lessons: () => request<LessonView[]>('/api/lessons'),
   approveLesson: (id: string, body: { globs: string[]; keywords: string[] }) =>
     request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(body) }),
+  shareLesson: (id: string) =>
+    request<{ branch: string; base: string; pushed: boolean; pr_url: string | null; note: string | null }>(`/api/lessons/${encodeURIComponent(id)}/share`, { method: 'POST', body: '{}' }),
   retireLesson: (id: string, reason: string) =>
     request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/retire`, { method: 'POST', body: JSON.stringify({ reason }) }),
-  intent: (body: { prompt: string; pipeline?: PipelineId }) => request<Proposal>('/api/intent', { method: 'POST', body: JSON.stringify(body) }),
+  intent: (body: { prompt: string; repo?: string; pipeline?: PipelineId }) => request<Proposal>('/api/intent', { method: 'POST', body: JSON.stringify(body) }),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>
     request<RunView>(`/api/runs/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) }),

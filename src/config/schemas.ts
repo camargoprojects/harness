@@ -15,6 +15,14 @@ function hasUniqueIds(items: { id: string }[]): boolean {
 
 // ---------- request ----------
 
+// Gates that may consult product knowledge (.orchestrator/knowledge); execute gets only what the plan cites.
+export const KNOWLEDGE_GATES = ['plan', 'execute', 'review'] as const;
+const knowledgeBaseId = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'use lowercase letters, digits and dashes');
+
+// One link of the knowledge map: gate `gate` may consult base `base` in this run.
+export const KnowledgeEdgeSchema = z.strictObject({ base: knowledgeBaseId, gate: z.enum(KNOWLEDGE_GATES) });
+export type KnowledgeEdge = z.infer<typeof KnowledgeEdgeSchema>;
+
 export const RequestSchema = z.object({
   run_id: nonEmpty,
   prompt: nonEmpty,
@@ -24,6 +32,8 @@ export const RequestSchema = z.object({
   flavor: nonEmpty.optional(),
   mode: ModeSchema.optional(),
   acceptance: z.array(nonEmpty).default([]),
+  // The developer's choice of knowledge for this run (base -> gate links); absent = the bases' defaults.
+  knowledge: z.array(KnowledgeEdgeSchema).optional(),
   created_at: isoDate,
 });
 
@@ -113,10 +123,12 @@ export const VerifySchema = z
     all_green: z.boolean(),
     checks: z.array(CheckResultSchema),
     tests_modified: z.array(nonEmpty),
+    // Files under .orchestrator/ the run added, changed or deleted: the project's own harness settings.
+    project_modified: z.array(nonEmpty).optional(),
   })
   .refine(
-    (v) => v.all_green === (v.checks.every((c) => c.status === 'pass') && v.tests_modified.length === 0),
-    { message: 'all_green must be true exactly when every check passes and no test was modified', path: ['all_green'] },
+    (v) => v.all_green === (v.checks.every((c) => c.status === 'pass') && v.tests_modified.length === 0 && !v.project_modified?.length),
+    { message: 'all_green must be true exactly when every check passes and no test or project setting was modified', path: ['all_green'] },
   );
 
 // ---------- review ----------
@@ -313,7 +325,136 @@ export function parseArtifact<T extends z.ZodType>(schema: T, data: unknown, nam
 }
 
 // Schemas exported to schemas/*.schema.json. The *-output ones feed `claude -p --json-schema`.
+// ---------- project (.orchestrator/flavor.yaml in the target repository) ----------
+
+export const CHECK_PARSERS = ['eslint-json', 'tsc', 'vitest-json', 'exit-code'] as const;
+
+const argv = z.array(nonEmpty).min(1);
+
+export const FlavorCheckSchema = z.object({
+  id: nonEmpty,
+  // argv form: commands run without a shell, so nothing in them is ever shell-interpreted.
+  run: argv,
+  parser: z.enum(CHECK_PARSERS),
+  required: z.boolean().default(true),
+});
+
+// Strict: the repository file only adds to the engine flavor. Keys that would grant something
+// (permissions.allow, models, budget) are rejected instead of ignored.
+export const ProjectFileSchema = z.strictObject({
+  // Engine flavor this project builds on; when set, it wins over detection.
+  extends: z.string().regex(/^[a-z0-9-]+$/).optional(),
+  // Engine versions the file was written for, e.g. ">=0.1.0 <0.3.0".
+  requires: z
+    .string()
+    .regex(/^(?:(?:>=|<=|>|<|=)?\d+\.\d+\.\d+)(?: +(?:>=|<=|>|<|=)?\d+\.\d+\.\d+)*$/)
+    .optional(),
+  // Shown to the planner and the executor; the harness never runs them itself.
+  commands: z
+    .strictObject({
+      build: argv.optional(),
+      test: argv.optional(),
+      test_file: argv.refine((a) => a.some((part) => part.includes('{file}')), 'test_file must contain {file}').optional(),
+      lint_file: argv.refine((a) => a.some((part) => part.includes('{file}')), 'lint_file must contain {file}').optional(),
+    })
+    .default({}),
+  // Extra checks for the verify gate, with a parser from the closed list.
+  checks: z.array(FlavorCheckSchema).default([]),
+  test_globs: z.array(nonEmpty).default([]),
+  permissions: z.strictObject({ deny: z.array(nonEmpty).default([]) }).default({ deny: [] }),
+});
+export type ProjectFile = z.infer<typeof ProjectFileSchema>;
+
+// The project file as a run read it, once, when the run was created.
+export const ProjectArtifactSchema = z.object({
+  path: z.literal('.orchestrator/flavor.yaml'),
+  // base: committed at the run base; checkout: kept out of git in the developer's checkout.
+  source: z.enum(['base', 'checkout']),
+  ref: z.string().nullable(),
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  project: ProjectFileSchema,
+});
+export type ProjectArtifact = z.infer<typeof ProjectArtifactSchema>;
+
+// ---------- lessons ----------
+
+export const LessonMetaSchema = z.object({
+  title: z.string().min(1),
+  // project (this machine, one repo by path) | repo (committed in the repo's .orchestrator/lessons) | flavor:<id> | global
+  scope: z.string().regex(/^(project|repo|global|flavor:[a-z0-9-]+)$/),
+  repo: z.string().optional(),
+  gates: z.array(z.enum(['plan', 'execute', 'review', 'fix'])).min(1),
+  applies_when: z
+    .object({ globs: z.array(z.string()).default([]), keywords: z.array(z.string()).default([]) })
+    .optional(),
+  status: z.enum(['candidate', 'active', 'retired']),
+  retired_reason: z.string().optional(),
+  evidence: z.object({ runs: z.array(z.string()) }).passthrough(),
+  counters: z.object({ loaded: z.int().nonnegative(), helpful: z.int().nonnegative(), harmful: z.int().nonnegative() }),
+  created: z.string(),
+});
+
+// Lessons committed in the target repository (.orchestrator/lessons), read at the run base when the run was created.
+export const RepoLessonsSchema = z.object({
+  ref: nonEmpty,
+  lessons: z.array(z.object({ id: nonEmpty, meta: LessonMetaSchema, body: z.string() })),
+});
+export type RepoLessons = z.infer<typeof RepoLessonsSchema>;
+
+// Product knowledge committed in .orchestrator/knowledge/<base>/: base.yaml plus one Markdown entry per rule,
+// term, decision... Gates consult it as reference data; it never widens permissions.
+const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD');
+
+export const KnowledgeBaseFileSchema = z.strictObject({
+  id: knowledgeBaseId,
+  title: nonEmpty,
+  owner: nonEmpty,
+  reviewed_at: calendarDate,
+  // In every run unless the developer turns it off; otherwise only when added to a run.
+  default: z.boolean(),
+  // Gates that may consult the base; execute gets only the entries the plan cites.
+  gates: z.array(z.enum(KNOWLEDGE_GATES)).min(1),
+});
+
+export const KnowledgeEntryMetaSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]*$/, 'use letters, digits and dashes'),
+  title: nonEmpty,
+  type: z.enum(['rule', 'glossary', 'decision', 'integration', 'failure', 'flow']),
+  scope: z
+    .strictObject({ globs: z.array(nonEmpty).default([]), keywords: z.array(nonEmpty).default([]) })
+    .default({ globs: [], keywords: [] }),
+  status: z.enum(['active', 'superseded']),
+  superseded_by: z.string().optional(),
+  owner: z.string().optional(),
+  reviewed_at: calendarDate.optional(),
+  source: z.string().optional(),
+});
+
+// knowledge.json: the bases a run consults, read from the repository at the run's base commit.
+// gates are this run's links; default_gates what base.yaml declares. origin: default (as declared),
+// changed (a default base with other links), added (a base outside the default, added for this run).
+export const KnowledgeSnapshotSchema = z.object({
+  ref: nonEmpty,
+  bases: z.array(
+    KnowledgeBaseFileSchema.omit({ default: true, gates: true }).extend({
+      gates: z.array(z.enum(KNOWLEDGE_GATES)),
+      default_gates: z.array(z.enum(KNOWLEDGE_GATES)),
+      origin: z.enum(['default', 'changed', 'added']),
+      hash: nonEmpty,
+      entries: z.array(z.object({ meta: KnowledgeEntryMetaSchema, body: z.string() })),
+    }),
+  ),
+  // Default bases the developer turned off for this run.
+  removed: z.array(knowledgeBaseId),
+  problems: z.array(z.object({ path: nonEmpty, reason: nonEmpty })),
+});
+export type KnowledgeSnapshot = z.infer<typeof KnowledgeSnapshotSchema>;
+export type KnowledgeEntryMeta = z.infer<typeof KnowledgeEntryMetaSchema>;
+
 export const exportedSchemas = {
+  'repo-lessons': RepoLessonsSchema,
+  'knowledge': KnowledgeSnapshotSchema,
+  'project': ProjectArtifactSchema,
   'request': RequestSchema,
   'classify-output': ClassifyOutputSchema,
   'plan-output': PlanOutputSchema,

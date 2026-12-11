@@ -6,6 +6,7 @@ import type { Finding, PlanOutput, Run, Verify } from '../src/config/schemas.js'
 import { modifiedExistingTests, parseEslintJson, parseExitCode, parseTsc, parseVitestJson, type CommandOutput } from '../src/gates/checks.js';
 import { prBody, prTitle, reviewReport } from '../src/gates/deliver.js';
 import { fixPrompt } from '../src/gates/fix.js';
+import { failureReason } from '../src/gates/llm.js';
 import { raisedMode, reviewDepth, classifyRequest } from '../src/gates/mode.js';
 import { planPrompt, validatePlan, verifyCmdProblem } from '../src/gates/plan.js';
 import { acceptanceCriteria, decide, evidenceProblem } from '../src/gates/review.js';
@@ -14,6 +15,7 @@ import { budgetGuard, fixLimitGuard, regressionGuard, stagnationGuard } from '..
 import { loadPipeline } from '../src/maestro/pipeline.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { git } from '../src/maestro/workspace.js';
+import type { RunnerResult } from '../src/runner/gate-runner.js';
 import { makeRepo, testAuthor } from './helpers/git-repo.js';
 
 const out = (o: Partial<CommandOutput>): CommandOutput => ({ exitCode: 0, stdout: '', stderr: '', notFound: false, ...o });
@@ -443,5 +445,19 @@ describe('fixes from the first real eval round (M2-13)', () => {
     expect(acceptanceCriteria(store, '0001', [])).toEqual(plan.acceptance_criteria);
     expect(acceptanceCriteria(store, '0002', [])).toEqual([]);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('timeout reason', () => {
+  const timedOut: RunnerResult = {
+    ok: false, subtype: 'timeout', costUsd: 0, numTurns: 0, durationMs: 0, text: '', errors: [],
+    exitCode: null, timedOut: true, aborted: false,
+  };
+
+  it('says how long the computer slept when a gate times out', () => {
+    expect(failureReason('execute', timedOut)).toBe('Gate "execute" timed out');
+    expect(failureReason('execute', { ...timedOut, sleptMs: 40 * 60_000 })).toBe(
+      'Gate "execute" timed out (the computer also slept 40 min, not counted)',
+    );
   });
 });

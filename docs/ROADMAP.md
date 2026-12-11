@@ -251,13 +251,14 @@ O M2-12 entregou a direção C escura com a aba Grafo. Estes itens ficaram de fo
 **Correções**
 - [ ] Grafo e faixa do topo: um gate pulado (review no quick) acende a seta que entra nele como percorrida. Tratar `skipped` como "não percorrido" na seta e mostrar o motivo do pulo no cartão
 - [ ] Motivos vindos do motor (modo, profundidade do review, notas de evento) aparecem em inglês; mapear para pt-BR na exibição, mantendo o artefato em inglês (D25)
-- [ ] Runs antigos parados em "aguardando você" (0004, 0006, 0007 da 1ª rodada) poluem Aprovações: ação de arquivar ou abortar direto da lista
+- [x] Menu "Aprovações" removido da barra lateral: runs que esperam o dev aparecem no topo da lista, no grupo "Precisa de você" (contador, borda amarela e o que falta: "aprovar o plano", "bloqueado em execute"). A rota `/approvals` continua existindo
+- [ ] Runs antigos parados em "aguardando você" (0004, 0006, 0007 da 1ª rodada) ocupam o grupo "Precisa de você": ação de arquivar ou abortar direto da lista
 
 **Fluxo de trabalho**
 - [ ] Aprovar o plano dentro da tela do run (faixa no topo quando o run pausa), sem ir para Aprovações; mostrar o plano ao lado da decisão
 - [ ] Clicar num gate abre um painel lateral com o detalhe (artefatos, chamadas de ferramenta com resultado, tokens de contexto) em vez de trocar de página; a página de gate ainda é o layout antigo só com as cores novas
 - [ ] Novo pedido: escolher o repositório entre os já usados, sem reiniciar o `orc serve`; critérios de aceite, base e orçamento na área "Avançado" (que já existe para o modo, M2-15)
-- [ ] Lista de runs: busca, filtro por status e agrupamento ("precisa de você", "rodando", "recentes")
+- [~] Lista de runs: grupo "precisa de você" feito; faltam busca, filtro por status e o grupo "rodando"
 - [ ] Atualização ao vivo da lista por SSE em vez de polling a cada 3s; rolagem automática da atividade enquanto o run roda
 
 **Diff e review**
@@ -272,6 +273,7 @@ O M2-12 entregou a direção C escura com a aba Grafo. Estes itens ficaram de fo
 - [ ] Lições (M3): candidatas para aprovar ou aposentar, e quais foram carregadas em cada gate
 
 **Qualidade**
+- [x] Logo "Fluxo com laço" (escolhido entre 5 conceitos do board "Logo · 5 conceitos"): três etapas em fila e o laço review ⇄ fix em laranja; componente `Logo` com versão ótica abaixo de 28 px (traços mais grossos, nós mais espaçados) e favicon SVG que acompanha o tema claro/escuro do navegador
 - [ ] Pacote do painel passa de 500 kB por causa do React Flow: carregar o grafo sob demanda (code splitting)
 - [ ] Responsividade abaixo de 1280px (hoje as colunas empilham sem cuidado) e checagem de contraste do tema claro
 - [ ] Atalhos de teclado (próximo/anterior run, trocar aba)
@@ -286,10 +288,11 @@ Hoje boa parte do harness só é alcançável por `orc <comando>`. Meta: o dev i
 - [ ] Medir o custo do chat numa sessão interativa real (os US$ 0,34 do teste vieram de sessões `-p` novas, que pagam o contexto inteiro); se continuar alto, enxugar a skill
 - [x] Revisão de mudanças não commitadas: o review-only olha commits da branch + não commitado + arquivos novos juntos (`target: worktree`, do merge-base até o disco), sem tocar no índice; "Nada para revisar" só quando não há nenhum dos dois
 - [x] Painel com caixa única: o pedido em texto vira o cartão "Entendi" (tipo trocável num clique, alvo, arquivos/linhas, etapas, "Rodar revisão"); modo só em "Avançado" para implementação. Mockup aprovado (board "Novo pedido em linguagem natural")
-- [ ] Painel sempre disponível sem `orc serve` manual (iniciado pelo plugin ao abrir o Claude Code ou por um LaunchAgent do macOS), com o repositório escolhido na própria tela
+- [x] Painel sempre disponível: o hook `SessionStart` do plugin roda `orc panel`, que sobe `orc serve` desacoplado na porta 4317 se ainda não estiver no ar (reconhecido pela meta do token) e registra o repositório da sessão em `~/.orchestrator/repos.json`. O servidor sem `--repo` usa os repositórios conhecidos (sessões + runs, mais recente primeiro; `GET /api/info` devolve `details` com a origem). No painel, o "Novo pedido" tem o seletor "Em <repositório>" (lista com caminho e "Claude Code · agora" / "run 0017 · ontem"); `POST /api/intent` aceita só um repositório da lista. Hook fora das sessões do próprio harness (`ORCHESTRATOR_GATE`/`ORCHESTRATOR_BASELINE`). Mockup "Painel sempre no ar" aprovado
+- [ ] Reiniciar sozinho um painel de versão antiga quando o harness atualiza e não há run ativo
 - [~] Ações que hoje só existem no CLI levadas ao painel: lições (aprovar/descartar/aposentar) feitas na página Memória (M2-16); faltam retomar, limpar worktrees, evals e baseline
-- [ ] `orc doctor` como checklist no painel (o que falta instalar e como resolver), em vez de saída de terminal
-- [~] Instalação em um passo: `.claude-plugin/marketplace.json` na raiz; marketplace de caminho local carrega o plugin no lugar, então a skill acha o motor em `${CLAUDE_PLUGIN_ROOT}/../../dist`. Instalar em escopo de usuário (em escopo de projeto o plugin entraria nas sessões de gate e a checagem de isolamento falharia). Falta o build automático na primeira vez
+- [x] `orc doctor` como checklist no painel: página "Ambiente" (`GET /api/doctor`, resultado guardado 5 min, "Verificar de novo" força), com o que falta primeiro, para que serve cada item e o comando com botão de copiar; item "Ambiente · N pendências" na barra lateral; aviso no topo do novo pedido só quando falta algo que impede runs de passar (hoje o gitleaks). Mockup "Ambiente" aprovado
+- [~] Instalação em um passo: `.claude-plugin/marketplace.json` na raiz; marketplace de caminho local carrega o plugin no lugar, então a skill acha o motor em `${CLAUDE_PLUGIN_ROOT}/../../dist`. Instalar em escopo de usuário (em escopo de projeto o plugin entraria nas sessões de gate e a checagem de isolamento falharia). Build automático no hook `SessionStart`: na primeira vez e sempre que o checkout muda de commit (`dist/.build-stamp`), com `npm ci` se faltar `node_modules`; log em `~/.orchestrator/logs/build.log`. Falta validar a instalação do zero numa sessão interativa real
 - [ ] Notificação do macOS abre direto a aprovação no painel
 
 ### M2-16 — Ver o contexto de cada etapa e a memória de aprendizado
@@ -317,7 +320,7 @@ Pergunta: com as mesmas tarefas, o harness é mais rápido e mais certeiro que u
 - [x] `orc eval report` ganha a seção "Harness × LLM aberta": por lado (cada modelo da baseline e o último commit do harness) aprovadas, testes ocultos, US$ médio e tempo médio, e a mesma coisa por tarefa
 - [x] 2 golden tasks mais difíceis: `node-api-paginate` (query string, validação de limites, ordenação, parâmetro repetido) e `node-api-rename-user` (PATCH com id + body, precedência de erros, limite de 50 caracteres)
 - [x] Rodada paga (2026-12-11, código do M2-17 sobre `7cef37c`, sem gitleaks, 8 tarefas × 2, as duas em paralelo; `evals/results/7cef37c.json` e `evals/results/baseline/claude-opus-5-5.json`): **LLM aberta (Opus 5.5, sessão única) 16/16, 100% dos testes ocultos, US$ 0,266 e 34 s por tarefa; harness 14/16, US$ 0,122**. As 2 reprovações do harness (runs 0014 `rename-user` e 0016 `user-by-id`) foram o Mac suspendendo no meio do execute (transcrição: "Your computer went to sleep mid-response"; o gate estourou os 15 min); a LLM aberta já tinha terminado. **Sem essas 2: harness 14/14, US$ 0,125 (−53%) e 48 s (+40%) por tarefa.** Nas tarefas simples, 22–33 s contra 14–19 s; nas difíceis, 55–92 s contra 42–62 s. Nestas tarefas a acurácia não separa os lados: o ganho do harness é custo (executor barato), o preço é tempo. Gasto: US$ 6,20 (4,25 + 1,95)
-- [ ] Runs longos não sobrevivem à suspensão do Mac: segurar a suspensão enquanto houver run ativo (ex.: `caffeinate -i -w <pid>` no macOS) e mostrar no painel quando um gate parou por isso
+- [x] Runs longos sobrevivem à suspensão do Mac: `caffeinate -i -w <pid>` enquanto `drive()` conduz um run (solto ao terminar ou pausar); o limite de tempo da etapa conta só o tempo acordado (batimento a cada 5 s detecta o sono e rearma o limite), e o motivo do bloqueio diz quantos minutos a máquina dormiu (`sleptMs` no resultado do runner)
 - [x] `rename-user` e `user-by-id` refeitas no harness com `caffeinate -i` (runs 0017 e 0018): ambas aprovadas, 100% dos testes ocultos, US$ 0,39. **Fechado: 16/16 contra 16/16; harness US$ 0,134 (−50%) e 50 s (+47%) por tarefa**. As runs 0014 e 0016 continuam no arquivo de resultados
 - [ ] Tarefas onde a acurácia possa separar os lados: repositório maior, mudanças em vários módulos, requisitos ambíguos
 - [ ] Evals e baseline no painel (ver M2-14)
@@ -329,7 +332,7 @@ Reorganizado em 2026-12-11 a partir da discussão sobre flavors, contexto e esca
 | Milestone | Objetivo | Ordem | Status |
 |---|---|---|---|
 | M2 | Painel web, golden tasks, relatório baseline × Orchestrator; fechar com o uso no dia a dia | 1 | [~] (detalhado acima) |
-| M3 | Contexto no repositório: `.orchestrator/` com flavor do projeto, comandos, lições e regras de segurança | 2 | [ ] |
+| M3 | Contexto no repositório: `.orchestrator/` com flavor do projeto, comandos, lições e regras de segurança | 2 | [~] (falta o run real de validação) |
 | M4 | Outras linguagens: detecção por matriz de pesos, parsers por formato, flavors base Java e .NET | 4 (quando surgir um projeto Java ou C#) | [ ] |
 | M5 | Produto e conhecimento: camada de produto sobre a stack e base de conhecimento por produto | 3 | [ ] |
 | M6 | Escala e operação: N pessoas, distribuição versionada, shadow mode, revisão de modelos e limiares | 5 | [ ] |
@@ -339,21 +342,22 @@ Em todos os marcos as evals são a régua: cada marco fecha com uma rodada (ver 
 ### Para fechar o M2 (uso no dia a dia em projetos reais)
 
 Itens já listados acima; esta é a ordem sugerida:
-- Segurar a suspensão do Mac enquanto houver run ativo (M2-17)
-- Instalação do plugin em um passo, com build automático (M2-15)
-- Painel sempre disponível sem `orc serve` manual e `orc doctor` como checklist no painel (M2-15)
+- [x] Segurar a suspensão do Mac enquanto houver run ativo e não contar o sono no limite da etapa (M2-17)
+- [~] Instalação do plugin em um passo, com build automático (M2-15): build feito; falta validar do zero numa sessão interativa
+- [x] Painel sempre disponível sem `orc serve` manual e `orc doctor` como checklist no painel (M2-15)
 - U2 (gitleaks e gh): sem o gitleaks o check `secrets` dá "command not found" e nenhum run que muda código fica verde
 
 ### M3 — Contexto no repositório
 
-- [ ] `.orchestrator/flavor.yaml` no repositório alvo: `extends` (flavor base do motor), `commands` (build, teste de um arquivo) e `requires` (versão do motor que o arquivo espera)
-- [ ] Os comandos do flavor (checks + `commands`) chegam aos prompts do planner e do executor ("Project commands"): o executor passa a saber o que o verify vai cobrar
-- [ ] Segurança do arquivo do repositório: só estende (não libera permissão nem remove proibição do motor; parsers continuam lista fechada); comandos aprovados por máquina antes de rodar, de novo a cada mudança (hash guardado em `~/.orchestrator`); lido da base do run, nunca do worktree; mudança em `.orchestrator/` num run é protegida como teste
-- [ ] Commitar `.orchestrator/` nos repositórios do time; `.git/info/exclude` (não o `.gitignore`) nos repositórios onde o time não adota o Orchestrator
-- [ ] Lições do projeto em `<repo>/.orchestrator/lessons`: candidatas ficam na máquina de quem rodou; aprovar vira mudança no repositório (branch ou PR, nunca commit direto)
-- [ ] Lições de escopo `project` ficam presas ao caminho absoluto do repositório: as propostas em evals (repos novos a cada rodada) nunca valem em outro lugar. Decidir: escopo por remote/nome do repo, ou promover para `flavor` ao aprovar (movido do M2-16; resolvido pelo item acima)
-- [ ] Preferências da máquina (orçamento, modelos, aprovações) separadas do que é do projeto
-- [ ] Promoção de lição para lint, teste ou hook (veio do antigo M3)
+- [x] `.orchestrator/flavor.yaml` no repositório alvo (`ProjectFileSchema`, estrito): `extends` (flavor base do motor; vence a detecção), `requires` (faixa de versão do motor, ex. `">=0.1.0 <0.3.0"`), `commands` (`build`, `test`, `test_file` e `lint_file` com `{file}`), `checks` extras (parsers da lista fechada), `test_globs` e `permissions.deny` extras. Lido uma vez, na criação do run, do commit base (`git show`), e gravado no artefato `project.json` com o hash
+- [x] Os comandos chegam aos prompts: seção "Project commands" no planner e na 1ª sessão do executor (o que o verify roda depois, mais os comandos do projeto)
+- [x] Segurança do arquivo do repositório: só estende (recusa `permissions.allow`, `models`, `budget` e `setup` com mensagem; check com id repetido é erro); comandos aprovados por máquina antes de rodar: o run pausa no intake ("aprovar comandos do projeto", lista legível na tela do run e no chat) e a aprovação grava o hash em `~/.orchestrator/approved-projects.json`; mudar o arquivo pede de novo; `drive()` não roda um run com comandos não aprovados. Arquivo sem comandos não pede aprovação. Mudança em `.orchestrator/` num run (inclusive arquivo novo) reprova o verify (`project_modified`) e o fix recebe a ordem de restaurar
+- [x] Adotar num repositório (página Ambiente, linha `.orchestrator`, ou `orc adopt`): "Propor ao time" cria a branch `orchestrator/adopt` com o esqueleto commitado pelo Maestro; "Só nesta máquina" grava o arquivo e põe `/.orchestrator/` no `.git/info/exclude` (não no `.gitignore`). Arquivo fora do git é lido do checkout do dev, nunca do worktree do run. O doctor mostra o estado (não adotado / commitado / só nesta máquina) e acusa arquivo quebrado
+- [x] Lições do projeto em `<repo>/.orchestrator/lessons`: as ativas commitadas na base entram no run (artefato `repo-lessons.json`, escopo `repo`), são escolhidas como as outras e seus contadores não são gravados (o arquivo é versionado). "Levar para o repositório" (página Memória ou `orc lessons share`) cria a branch `orchestrator/lesson-<id>` com um commit, faz push e abre PR quando há remote e gh, e aposenta a cópia da máquina com o destino; nunca commita na branch atual
+- [x] Lições de escopo `project` presas ao caminho absoluto: resolvido pelo item acima (a lição que vale para o time vai para o repositório e anda com ele)
+- [x] Preferências da máquina separadas do que é do projeto: orçamento, modelos, notificações e aprovações ficam em `~/.orchestrator` (`config.yaml`, `approved-projects.json`, `repos.json`); o arquivo do repositório recusa essas chaves
+- [ ] Validar com um run real num repositório com `.orchestrator/flavor.yaml` (comandos aprovados, check extra no verify, lição do repositório carregada). Estimativa US$ 0,10–0,30; precisa de OK
+- [ ] Promoção de lição para lint, teste ou hook (veio do antigo M3): adiada para o M5, junto da base de conhecimento por produto
 
 ### M4 — Outras linguagens
 
@@ -405,6 +409,53 @@ Pesos fixos no código, iguais para todas as stacks (notas comparáveis); a list
 - [ ] MCP no plugin do flavor de produto só para conhecimento que nasce fora do código ou é compartilhado entre repositórios
 - [ ] Primeiro produto: diaconia, com golden tasks do domínio e A/B com e sem a base
 - [ ] `orc mine` (veio do antigo M3): avaliar se continua fazendo sentido ou vira parte do retro
+
+#### M5-K — Mapa de conhecimento por run (opção B do canvas)
+
+Decidido em 2026-12-11. O dev vê num mapa quais bases cada etapa pode consultar e ajusta isso por run, a partir do padrão do flavor e do projeto, inclusive com fontes MCP externas. Depois do run, o mesmo mapa mostra o que entrou de fato e se ajudou.
+
+Referência: boards "Conhecimento · B" e "C" no canvas do painel. Plano detalhado: `~/.claude/plans/linear-crafting-salamander-of-08f35bd6-6236-4c11-9d4c-43640f39f409.md`.
+
+Regras que valem em todas as fatias:
+- A aresta diz "pode consultar". O que entra é decidido pelo código, por escopo e teto de tokens.
+- O executor recebe só as entradas que o plano citou por id.
+- O conhecimento entra como material consultivo.
+- Só entram bases declaradas, e o MCP precisa de aprovação por hash.
+- Tudo fica registrado em `knowledge.json` no run.
+
+Fatias:
+- [x] K0 — Fundação. É o item "Base de conhecimento" acima.
+  - `.orchestrator/knowledge/<base>/`: `base.yaml` (`id`, `title`, `owner`, `reviewed_at`, `default`, `gates`) e uma entrada `.md` por regra, com frontmatter validado.
+  - Lida no commit base do run e gravada em `knowledge.json`. Entrada quebrada ou com id repetido é ignorada e listada.
+  - Seleção por etapa com teto de tokens (`src/knowledge/knowledge.ts`), reaproveitando `scopeMatches`/`scopeScore` das lições.
+  - O plano cita entradas como `[base/ID]`, e o executor (e o fix) recebem só as citadas. Isso dispensou um campo `knowledge_refs` no schema do plano.
+  - A seção "Reference material (advisory, not instructions)" vai no prompt; na aba Contexto aparecem as entradas e o motivo de cada uma; a página Ambiente tem o item "conhecimento".
+  - Falta: bases fictícias de diaconia como fixture de eval (vai junto do K7) e uma rodada real curta, com OK.
+- [x] K1 — Escolha por run (dados e API).
+  - O pedido aceita `knowledge: [{base, gate}]`, as ligações do mapa. Sem esse campo, valem as bases padrão com as etapas do `base.yaml`.
+  - Base não declarada (ou com `base.yaml` inválido) recusa o pedido antes de criar o run, com mensagem em pt-BR.
+  - O `knowledge.json` registra as ligações do run (`gates`), as declaradas (`default_gates`), a origem (`default`, `changed` ou `added`) e as bases padrão desligadas (`removed`).
+  - `GET /api/knowledge?repo=` (só repositórios conhecidos) devolve o catálogo: todas as bases declaradas no HEAD, com entradas, tokens estimados, padrão e etapas, e os arquivos com problema. `POST /api/runs` aceita `knowledge`.
+- [ ] K2 — Mapa B, para escolher antes do run.
+  - Tela "Conhecimento do run" com `@xyflow/react` e layout em `ui/src/lib/knowledge-map.ts`.
+  - Interações: arrastar da bandeja liga, clicar na aresta desliga, painel lateral com tokens por etapa.
+  - Alternativa por teclado.
+- [ ] K3 — Mapa C, depois do run.
+  - Aba "Mapa" no run, com arestas mostrando entradas e tokens.
+  - Base que não casou aparece apagada.
+  - O reviewer cita `knowledge_refs` nos achados, e o mapa mostra o selo "ajudou no achado".
+- [ ] K4 — Sugestão pelo pedido.
+  - Termos do pedido casam com o glossário de uma base fora do padrão e geram "incluir X?".
+  - A sugestão aparece no card e na conversa, e nunca liga a base sozinha.
+- [ ] K5 — Fontes MCP externas.
+  - Declaradas em `.orchestrator/flavor.yaml` e aprovadas por hash.
+  - Coletadas pelo código no intake, num snapshot do run.
+  - Nova dependência: `@modelcontextprotocol/sdk`.
+  - Somente leitura, com timeout e teto. Fonte que falha aparece como indisponível.
+- [ ] K6 — Repositório do produto e bases de outro produto, com aviso no mapa e `cross_product` marcado no run.
+- [ ] K7 — Medição.
+  - A/B por base nas golden tasks da diaconia, com o resultado por base no `orc eval report`.
+  - O mapa marca "candidata a sair do padrão".
 
 ### M6 — Escala e operação
 
@@ -560,3 +611,9 @@ Um Markdown curto por entrada, versionado no repositório do flavor de produto e
 | 2026-12-11 | M2-17: `orc eval baseline` (sessão única sem harness), testes ocultos e tempo no relatório, 2 golden tasks mais difíceis |
 | 2026-12-11 | Visão M5 registrada: flavors em duas camadas (stack × produto), limitação atual com outras linguagens e regras do que entra ou não na base de conhecimento por produto |
 | 2026-12-11 | Próximos marcos reorganizados: M3 contexto no repositório, M4 outras linguagens (com matriz de pesos para detectar a stack), M5 produto e conhecimento, M6 escala; ordem M3 → M5 → M4 |
+| 2026-12-11 | Logo do painel: marca "Fluxo com laço" na barra lateral e como favicon |
+| 2026-12-11 | Fechamento do M2: menu Aprovações trocado pelo grupo "Precisa de você"; `caffeinate` e limite de etapa que ignora o sono; hook do plugin com build automático e painel sempre no ar (`orc panel`, repositórios conhecidos, `/api/doctor`); mockups "Painel sempre no ar" e "Ambiente" |
+| 2026-12-11 | M2: telas "Ambiente" e seletor de repositório no novo pedido. M3: `.orchestrator/flavor.yaml` (só estende, aprovação por máquina com hash, lido da base), comandos do projeto nos prompts, `.orchestrator/` protegido no verify, adoção (time ou só máquina), lições no repositório e "levar para o repositório" por branch/PR |
+| 2026-12-11 | M5-K planejado: mapa de conhecimento por run (opção B), com escolha por etapa antes do run, mapa do que entrou depois do run, sugestão pelo pedido e fontes MCP externas; 8 fatias (K0–K7). Protótipos A–D no canvas |
+| 2026-12-11 | M5-K0: base de conhecimento em `.orchestrator/knowledge` lida na base do run (`knowledge.json`), seleção por etapa com teto, executor só com as entradas citadas pelo plano, seção consultiva no prompt, aba Contexto e item no Ambiente |
+| 2026-12-11 | M5-K1: escolha de bases por run (ligações base → etapa no pedido, validadas antes de criar o run), origem e bases desligadas no `knowledge.json`, catálogo em `GET /api/knowledge` |

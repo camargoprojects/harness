@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PipelineId, Proposal } from '../../../src/cli/intent.js';
+import type { KnownRepo } from '../../../src/cli/panel.js';
 import { api, type NewRun } from '../api';
-import { Button, ErrorNote, inputClass } from '../components';
+import { Button, ErrorNote, Link, inputClass } from '../components';
 import { navigate, usePolling } from '../hooks';
+import { checkSummary, repoChoices, repoOrigin, shortPath } from '../lib/environment';
 import { INTENT_OPTIONS, proposalCard } from '../lib/intent';
 import { runPath } from '../lib/route';
 
@@ -105,7 +107,8 @@ function ProposalCard({ proposal, busy, onPick, onRun, onEdit }: {
   );
 }
 
-function NewRequest({ ready }: { ready: boolean }) {
+function NewRequest({ repo }: { repo: string | undefined }) {
+  const ready = !!repo;
   const [prompt, setPrompt] = useState('');
   const [proposal, setProposal] = useState<Proposal>();
   const [error, setError] = useState<string>();
@@ -124,12 +127,13 @@ function NewRequest({ ready }: { ready: boolean }) {
   };
   // Nothing runs here: the server only reads git and answers what it would do.
   const understand = (pipeline?: PipelineId) =>
-    attempt(async () => setProposal(await api.intent({ prompt: prompt.trim(), ...(pipeline ? { pipeline } : {}) })));
+    attempt(async () => setProposal(await api.intent({ prompt: prompt.trim(), ...(repo ? { repo } : {}), ...(pipeline ? { pipeline } : {}) })));
   const run = (mode: NewRun['mode']) =>
     attempt(async () => {
       if (!proposal) return;
       const created = await api.create({
         prompt: prompt.trim(),
+        repo: proposal.repo,
         pipeline: proposal.pipeline,
         ...(proposal.target ? { target: proposal.target } : {}),
         ...(mode ? { mode } : {}),
@@ -185,25 +189,105 @@ function NewRequest({ ready }: { ready: boolean }) {
   );
 }
 
+function RepoPicker({ repos, value, onChange }: { repos: KnownRepo[]; value: KnownRepo; onChange: (path: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => box.current?.contains(e.target as Node) || setOpen(false);
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  const now = new Date();
+  return (
+    <div ref={box} className="relative flex items-center gap-2 text-fg-muted">
+      Em
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={value.path}
+        className={`inline-flex h-7 items-center gap-2 rounded-lg border bg-surface px-2.5 font-medium text-fg ${open ? 'border-accent' : 'border-line-strong hover:border-accent'}`}
+      >
+        <span className="max-w-[420px] truncate">{value.name}</span>
+        <span className="text-fg-subtle">▾</span>
+      </button>
+      {open && (
+        <div className="absolute top-9 left-6 z-10 w-[520px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl">
+          <div className="max-h-80 overflow-y-auto">
+          {repos.map((r) => (
+            <button
+              key={r.path}
+              type="button"
+              onClick={() => (onChange(r.path), setOpen(false))}
+              className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ${r.path === value.path ? 'bg-raised' : 'hover:bg-raised'}`}
+            >
+              <span className="text-accent">{r.path === value.path ? '✓' : ''}</span>
+              <span className="min-w-0">
+                <span className="block truncate font-medium text-fg">{r.name}</span>
+                <span className="block truncate font-mono text-[11px] text-fg-subtle">{shortPath(r.path)}</span>
+              </span>
+              <span className="text-[11px] whitespace-nowrap text-fg-subtle">{repoOrigin(r, now)}</span>
+            </button>
+          ))}
+          </div>
+          <p className="mx-1 mt-1.5 border-t border-line px-1 pt-2 pb-0.5 text-[11px] text-fg-subtle">
+            Aparecem aqui os repositórios onde você abriu o Claude Code ou rodou algo.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BlockingNotice() {
+  const { data } = usePolling(() => api.doctor(), 0, []);
+  const blocking = data ? checkSummary(data.checks).blocking : [];
+  if (!blocking.length) return null;
+  const first = blocking[0]!;
+  return (
+    <div className="mb-6 flex items-start gap-3 rounded-xl border border-warn/30 bg-warn-soft/50 px-4 py-3">
+      <span className="mt-1.5 size-2 shrink-0 rounded-full bg-warn" />
+      <div className="min-w-0 flex-1">
+        <div className="font-medium text-warn">Runs que mudam código não vão ficar verdes</div>
+        <div className="text-fg-muted">
+          Falta o <span className="font-mono text-fg">{first.name}</span>: {first.blocks}.
+          {first.fix && (
+            <>
+              {' '}Instale com <code className="rounded border border-line bg-surface px-1.5 font-mono whitespace-nowrap text-fg">{first.fix}</code>
+            </>
+          )}
+          {blocking.length > 1 && ` E mais ${blocking.length - 1}.`}
+        </div>
+      </div>
+      <Link to="/environment" className="shrink-0 rounded-lg border border-line-strong px-2.5 py-1 whitespace-nowrap text-fg hover:bg-raised">
+        Ver ambiente
+      </Link>
+    </div>
+  );
+}
+
 export function RunsView() {
   const { data: info } = usePolling(api.info, 0, []);
+  const [chosen, setChosen] = useState<string>();
+  const choices = info ? repoChoices(info, new Date()) : [];
+  const current = choices.find((r) => r.path === chosen) ?? choices[0];
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-6 py-12">
+        <BlockingNotice />
         <h1 className="text-[22px] font-semibold">O que você precisa?</h1>
         <p className="mt-1 text-fg-muted">
           Escreva como falaria com alguém do time. O harness entende o tipo de trabalho e mostra o que vai fazer antes de gastar cota.
         </p>
-        <p className="mt-2 mb-6 text-[12px] text-fg-subtle">
-          {info?.repo ? (
-            <>
-              Repositório: <span className="font-mono text-fg-muted">{info.repo}</span>
-            </>
+        <div className="mt-4 mb-4 text-[13px]">
+          {current && info ? (
+            <RepoPicker repos={choices} value={current} onChange={setChosen} />
           ) : info ? (
-            <span className="text-warn">Nenhum repositório aberto no painel.</span>
+            <span className="text-warn">Nenhum repositório ainda: abra o Claude Code dentro de um repositório e ele aparece aqui.</span>
           ) : null}
-        </p>
-        <NewRequest ready={!!info?.repo} />
+        </div>
+        <NewRequest key={current?.path} repo={current?.path} />
       </div>
     </div>
   );

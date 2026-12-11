@@ -10,6 +10,7 @@ import {
   type Subtask,
 } from '../config/schemas.js';
 import type { GateContext, GateHandler } from '../maestro/engine.js';
+import { projectCommandsBlock } from './checks.js';
 import { callClaude, callOutcome, failureReason, usageTokens, type GateDeps, type LlmCall } from './llm.js';
 
 function stripRange(path: string): string {
@@ -67,7 +68,13 @@ export function validatePlan(plan: PlanOutput, worktree: string, allow?: string[
   return problems;
 }
 
-export function planPrompt(request: { prompt: string; acceptance: string[] }, flavorId: string, lean = false, allow: string[] = []): string {
+export function planPrompt(
+  request: { prompt: string; acceptance: string[] },
+  flavorId: string,
+  lean = false,
+  allow: string[] = [],
+  project: string[] = [],
+): string {
   const lines = [
     `Plan the following change in this repository (stack: ${flavorId}).`,
     '',
@@ -81,6 +88,7 @@ export function planPrompt(request: { prompt: string; acceptance: string[] }, fl
   if (commands.length) {
     lines.push('', '## Commands the executor may run (verify_cmd must use only these)', ...commands.map((c) => `- \`${c}\``));
   }
+  lines.push(...project);
   if (lean) {
     lines.push(
       '',
@@ -100,7 +108,7 @@ export function planGate(deps: GateDeps): GateHandler {
     const quick = run.mode === 'quick';
     let call = await callClaude(ctx, deps, {
       gate: 'plan',
-      prompt: planPrompt(request, deps.flavor.id, quick, deps.flavor.permissions.allow),
+      prompt: planPrompt(request, deps.flavor.id, quick, deps.flavor.permissions.allow, projectCommandsBlock(deps.flavor)),
       jsonSchema,
       ...(quick ? { effort: 'low' as const } : {}),
     });
