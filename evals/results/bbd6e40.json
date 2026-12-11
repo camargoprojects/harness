@@ -1,0 +1,153 @@
+{
+  "harness_sha": "bbd6e40",
+  "results": [
+    {
+      "task": "node-api-body-tests",
+      "run_id": "0001",
+      "at": "2026-12-11T15:16:45.634Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests",
+            "passed": true,
+            "detail": ""
+          },
+          {
+            "name": "mutant 1 (src/app.ts)",
+            "passed": true,
+            "detail": ""
+          },
+          {
+            "name": "mutant 2 (src/routes/users.ts)",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.08248132999999999,
+      "tokens": 119508,
+      "mode": "standard",
+      "fix_iterations": 0,
+      "interventions": 0
+    },
+    {
+      "task": "node-api-create-user",
+      "run_id": "0002",
+      "at": "2026-12-11T15:18:05.778Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests + hidden tests",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.28794398000000004,
+      "tokens": 258392,
+      "mode": "standard",
+      "fix_iterations": 1,
+      "interventions": 0
+    },
+    {
+      "task": "node-api-health",
+      "run_id": "0003",
+      "at": "2026-12-11T15:18:38.457Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests + hidden tests",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.08874184,
+      "tokens": 109026,
+      "mode": "standard",
+      "fix_iterations": 0,
+      "interventions": 0
+    },
+    {
+      "task": "node-api-not-found-helper",
+      "run_id": "0004",
+      "at": "2026-12-11T15:19:01.440Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests + hidden tests",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.045870720000000004,
+      "tokens": 76348,
+      "mode": "quick",
+      "fix_iterations": 0,
+      "interventions": 0
+    },
+    {
+      "task": "node-api-trailing-slash",
+      "run_id": "0005",
+      "at": "2026-12-11T15:19:40.769Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests + hidden tests",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.09139857,
+      "tokens": 138877,
+      "mode": "standard",
+      "fix_iterations": 0,
+      "interventions": 0
+    },
+    {
+      "task": "node-api-user-by-id",
+      "run_id": "0006",
+      "at": "2026-12-11T15:20:29.126Z",
+      "dirty": true,
+      "run_status": "succeeded",
+      "passed": true,
+      "grade": {
+        "passed": true,
+        "checks": [
+          {
+            "name": "tests + hidden tests",
+            "passed": true,
+            "detail": ""
+          }
+        ]
+      },
+      "cost_usd": 0.13123832,
+      "tokens": 194412,
+      "mode": "standard",
+      "fix_iterations": 0,
+      "interventions": 0
+    }
+  ]
+}
