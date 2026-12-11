@@ -39,6 +39,19 @@ export const ConfigSchema = z.object({
         .transform((caps) => ({ ...DEFAULT_GATE_USD, ...caps })),
     })
     .prefault({}),
+  // Plugins built into Claude Code (`claude plugin list`, "@builtin") that every gate session turns off
+  // through --settings: they add context and are not on any gate's allowlist. New Claude Code versions
+  // may ship more; the isolation check names them, and they are added here.
+  disabled_builtin_plugins: z
+    .array(z.string().regex(/^[\w.-]+$/))
+    .default([
+      'cc-plugin-agents-md',
+      'cc-plugin-telemetry',
+      'cc-plugin-privacy',
+      'cc-plugin-plugin-authoring',
+      'cc-plugin-verbs',
+      'cc-plugin-easel',
+    ]),
   gate_timeout_min: z.number().positive().default(30),
   language: z.string().min(1).default('pt-BR'),
   // macOS notifications when a run pauses, fails or finishes.

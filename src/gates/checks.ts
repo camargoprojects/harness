@@ -148,13 +148,16 @@ export async function runCheck(check: Check, cwd: string, timeoutMs = 10 * 60_00
 }
 
 // Existing test files that the change modified or deleted. New test files are allowed.
+// Existing test files whose lines were changed or removed since base. Appending new tests to an existing
+// file is allowed (eval M2-11: a "write the missing tests" task was blocked for adding cases).
 export function modifiedExistingTests(worktree: string, base: string, testGlobs: string[]): string[] {
-  const out = git(worktree, ['diff', '--name-status', `${base}...HEAD`]);
+  const out = git(worktree, ['diff', '--numstat', '--no-renames', '--diff-filter=MD', `${base}...HEAD`]);
   if (!out) return [];
   return out
     .split('\n')
     .map((line) => line.split('\t'))
-    .filter(([status]) => status !== 'A')
-    .map(([, path]) => path!)
+    // numstat: added, deleted, path ("-" for binary files, which count as changed).
+    .filter(([, deleted]) => deleted !== '0')
+    .map(([, , path]) => path!)
     .filter((path) => testGlobs.some((glob) => matchesGlob(path, glob)));
 }

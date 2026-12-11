@@ -3,15 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Finding, PlanOutput, Run, Verify } from '../src/config/schemas.js';
-import { parseEslintJson, parseExitCode, parseTsc, parseVitestJson, type CommandOutput } from '../src/gates/checks.js';
+import { modifiedExistingTests, parseEslintJson, parseExitCode, parseTsc, parseVitestJson, type CommandOutput } from '../src/gates/checks.js';
 import { prBody, prTitle, reviewReport } from '../src/gates/deliver.js';
 import { fixPrompt } from '../src/gates/fix.js';
 import { raisedMode, reviewDepth, classifyRequest } from '../src/gates/mode.js';
-import { planPrompt, validatePlan } from '../src/gates/plan.js';
-import { decide, evidenceProblem } from '../src/gates/review.js';
+import { planPrompt, validatePlan, verifyCmdProblem } from '../src/gates/plan.js';
+import { acceptanceCriteria, decide, evidenceProblem } from '../src/gates/review.js';
 import { regressions, verifyFingerprints } from '../src/gates/verify.js';
 import { budgetGuard, fixLimitGuard, regressionGuard, stagnationGuard } from '../src/maestro/guards.js';
 import { loadPipeline } from '../src/maestro/pipeline.js';
+import { RunStore } from '../src/maestro/run-store.js';
+import { git } from '../src/maestro/workspace.js';
+import { makeRepo, testAuthor } from './helpers/git-repo.js';
 
 const out = (o: Partial<CommandOutput>): CommandOutput => ({ exitCode: 0, stdout: '', stderr: '', notFound: false, ...o });
 const pipeline = loadPipeline(new URL('../pipelines/feature.yaml', import.meta.url).pathname);
@@ -357,5 +360,88 @@ describe('mode rules (D21)', () => {
   it('the plan prompt asks for a lean plan only in quick mode', () => {
     expect(planPrompt({ prompt: 'x', acceptance: [] }, 'node', true)).toContain('Keep the plan lean');
     expect(planPrompt({ prompt: 'x', acceptance: [] }, 'node')).not.toContain('Keep the plan lean');
+  });
+});
+
+describe('fixes from the first real eval round (M2-13)', () => {
+  const allow = ['Bash(npm run *)', 'Bash(npm test *)', 'Bash(npx tsc *)', 'Bash(npx vitest *)', 'Bash(npx eslint *)'];
+
+  it('accepts a verify_cmd made only of allowed commands, joined with &&', () => {
+    expect(verifyCmdProblem('npx vitest run test/health.test.ts', allow)).toBeNull();
+    expect(verifyCmdProblem('npx tsc --noEmit && npx eslint . && npx vitest run', allow)).toBeNull();
+    expect(verifyCmdProblem('npm test', allow)).toBeNull();
+  });
+
+  it('rejects pipes, ;, redirects, $ and commands outside the allowlist', () => {
+    for (const command of ['npx vitest run 2>&1 | tail -n 25', 'npx vitest run; echo "EXIT=$?"', 'npx vitest run > out.txt', 'npx vitest run &']) {
+      expect(verifyCmdProblem(command, allow), command).toMatch(/shell operators/);
+    }
+    expect(verifyCmdProblem('node check.mjs', allow)).toMatch(/not allowed for the executor: node check.mjs/);
+    expect(verifyCmdProblem('npx vitestx run', allow)).toMatch(/not allowed/);
+    expect(verifyCmdProblem('npx tsc --noEmit && git diff', allow)).toMatch(/not allowed for the executor: git diff \(/);
+  });
+
+  it('plan validation checks verify_cmd only when the flavor grants shell commands', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orc-plan-cmd-'));
+    const plan: PlanOutput = {
+      summary: 's',
+      acceptance_criteria: [{ id: 'AC-1', text: 'x' }],
+      subtasks: [{ id: 'S1', goal: 'g', files_to_change: ['src/a.ts'], context_files: [], steps: ['x'], acceptance: ['y'], verify_cmd: 'npx vitest run | tail', do_not_touch: [] }],
+      risks: [],
+    };
+    expect(validatePlan(plan, dir, allow)).toEqual([expect.stringMatching(/^S1: verify_cmd "npx vitest run \| tail" uses shell operators/)]);
+    expect(validatePlan(plan, dir, ['Read'])).toEqual([]);
+    expect(validatePlan(plan, dir)).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('tells the planner which commands the executor may run', () => {
+    const prompt = planPrompt({ prompt: 'p', acceptance: [] }, 'node', false, ['Read', ...allow]);
+    expect(prompt).toContain('## Commands the executor may run');
+    expect(prompt).toContain('- `npx vitest *`');
+    expect(planPrompt({ prompt: 'p', acceptance: [] }, 'node')).not.toContain('Commands the executor');
+  });
+
+  it('test protection allows new tests appended to an existing file, not changed or removed ones', () => {
+    const original = "it('a', () => {});\n";
+    const repo = makeRepo({ 'test/a.test.ts': original, 'test/b.test.ts': original, 'test/c.test.ts': original, 'src/x.ts': 'x\n' });
+    const commit = (files: Record<string, string | null>) => {
+      for (const [path, content] of Object.entries(files)) {
+        if (content === null) rmSync(join(repo, path));
+        else writeFileSync(join(repo, path), content);
+      }
+      git(repo, ['add', '-A']);
+      git(repo, ['-c', `user.name=${testAuthor.name}`, '-c', `user.email=${testAuthor.email}`, 'commit', '-q', '-m', 'change']);
+    };
+    git(repo, ['checkout', '-q', '-b', 'work']);
+    commit({
+      'test/a.test.ts': `${original}it('added', () => {});\n`,
+      'test/b.test.ts': "it('a changed', () => {});\n",
+      'test/c.test.ts': null,
+      'test/new.test.ts': original,
+      'src/x.ts': 'y\n',
+    });
+    expect(modifiedExistingTests(repo, 'main', ['test/**']).sort()).toEqual(['test/b.test.ts', 'test/c.test.ts']);
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  it('the review judges the user\'s criteria when the request has them; the plan\'s otherwise', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orc-criteria-'));
+    const store = new RunStore(dir);
+    mkdirSync(join(dir, '0001', 'artifacts'), { recursive: true });
+    const plan: PlanOutput = {
+      summary: 's',
+      acceptance_criteria: [
+        { id: 'AC-1', text: 'restated' },
+        { id: 'AC-2', text: 'new tests live in test/users.test.ts' },
+      ],
+      subtasks: [{ id: 'S1', goal: 'g', files_to_change: ['a'], context_files: [], steps: ['x'], acceptance: ['y'], verify_cmd: 'npm test', do_not_touch: [] }],
+      risks: [],
+    };
+    store.writeArtifact('0001', 'plan.json', plan);
+    expect(acceptanceCriteria(store, '0001', ['GET /users/ works'])).toEqual([{ id: 'AC-1', text: 'GET /users/ works' }]);
+    expect(acceptanceCriteria(store, '0001', [])).toEqual(plan.acceptance_criteria);
+    expect(acceptanceCriteria(store, '0002', [])).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

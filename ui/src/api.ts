@@ -1,4 +1,4 @@
-import type { OrcEvent, Run } from '../../src/config/schemas.js';
+import type { GateId, OrcEvent, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { CostSummary } from '../../src/server/costs.js';
 
@@ -8,10 +8,16 @@ export interface RunDetail {
   run: RunView;
   prompt: string | null;
   artifacts: string[];
+  // Budget cap of one execution of each gate (config.yaml budget.gate_usd).
+  gate_caps: Partial<Record<GateId, number>>;
+}
+export interface BranchDiff {
+  diff: string;
+  truncated: boolean;
 }
 export interface NewRun {
   prompt?: string;
-  repo: string;
+  repo?: string;
   pipeline: 'feature' | 'plan-only' | 'review-only';
   base?: string;
   mode?: 'quick' | 'standard' | 'full';
@@ -47,7 +53,9 @@ export const api = {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.text();
   },
+  diff: (id: string) => request<BranchDiff>(`/api/runs/${id}/diff`),
   pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
+  info: () => request<{ repo: string | null }>('/api/info'),
   costs: () => request<CostSummary>('/api/costs'),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>

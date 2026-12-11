@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,10 +8,11 @@ import { createRun, type Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
 import type { PlanOutput, Run } from '../src/config/schemas.js';
 import { RunStore } from '../src/maestro/run-store.js';
+import { branchDiff, commitAll } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
 import { createApp } from '../src/server/app.js';
 import { costSummary } from '../src/server/costs.js';
-import { makeRepo } from './helpers/git-repo.js';
+import { makeRepo, testAuthor } from './helpers/git-repo.js';
 
 const realRoot = fileURLToPath(new URL('..', import.meta.url));
 const PORT = 4317;
@@ -28,7 +30,7 @@ const plan: PlanOutput = {
       context_files: ['package.json'],
       steps: ['Write it'],
       acceptance: ['README exists'],
-      verify_cmd: 'test -f README.md',
+      verify_cmd: 'npm test',
       do_not_touch: [],
     },
   ],
@@ -160,6 +162,17 @@ describe('panel server', () => {
     expect(env.store.listArtifacts(run_id)).toContain('plan.md');
   });
 
+  it('starts panel runs in the serve repository when the request names none', async () => {
+    const started: string[] = [];
+    const driveFn = async (_env: Env, runId: string) => (started.push(runId), env.store.load(runId));
+    expect((await post(appWith({ driveFn }), '/api/runs', { prompt: 'x', pipeline: 'plan-only' })).status).toBe(400);
+    const app = appWith({ driveFn, defaultRepo: repo });
+    expect(((await (await call(app, '/api/info')).json()) as { repo: string }).repo).toBe(repo);
+    const response = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only' });
+    expect(response.status).toBe(202);
+    expect(env.store.load(started[0]!).repo).toBe(repo);
+  });
+
   it('refuses a second run on a busy repository and aborts the active one through its signal', async () => {
     let signal: AbortSignal | undefined;
     const app = appWith({
@@ -189,6 +202,30 @@ describe('panel server', () => {
 
     // Not paused any more: the CLI rule rejects a second decision.
     expect((await post(app, `/api/runs/${run.run_id}/draft`, {})).status).toBe(409);
+  });
+
+  it('serves the run branch diff against its base, and the gate caps with the run', async () => {
+    const run = createRun(env, { prompt: 'x', repo, pipeline: 'plan-only' });
+    execFileSync('git', ['checkout', '-q', '-b', 'orc/feat'], { cwd: repo });
+    writeFileSync(join(repo, 'README.md'), '# app\n\nNew line.\n');
+    commitAll(repo, 'docs', testAuthor);
+    env.store.save({ ...run, base: 'main', branch: 'orc/feat' });
+    const app = appWith();
+    const { diff, truncated } = (await (await call(app, `/api/runs/${run.run_id}/diff`)).json()) as { diff: string; truncated: boolean };
+    expect(truncated).toBe(false);
+    expect(diff).toContain('+New line.');
+    const detail = (await (await call(app, `/api/runs/${run.run_id}`)).json()) as { gate_caps: Record<string, number> };
+    expect(detail.gate_caps.review).toBe(env.config.budget.gate_usd.review);
+    expect((await call(app, '/api/runs/9999/diff')).status).toBe(404);
+  });
+
+  it('cuts a diff larger than the limit instead of failing', () => {
+    writeFileSync(join(repo, 'big.txt'), 'x'.repeat(5000));
+    execFileSync('git', ['checkout', '-q', '-b', 'big'], { cwd: repo });
+    commitAll(repo, 'big', testAuthor);
+    const result = branchDiff(repo, 'main', 'big', 1000);
+    expect(result.truncated).toBe(true);
+    expect(result.diff.length).toBeLessThanOrEqual(1000);
   });
 
   it('returns pipelines by id only', async () => {

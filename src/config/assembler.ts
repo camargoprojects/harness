@@ -129,6 +129,9 @@ export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGa
     disallowedTools: profile.denied(ctx.flavor),
     pluginDirs,
     settingSources: 'project,local',
+    ...(ctx.config.disabled_builtin_plugins.length
+      ? { settings: { enabledPlugins: Object.fromEntries(ctx.config.disabled_builtin_plugins.map((name) => [`${name}@builtin`, false])) } }
+      : {}),
     permissionMode: 'dontAsk',
     timeoutMs: ctx.config.gate_timeout_min * 60_000,
     // ORCHESTRATOR_GATE tells the repo's own hooks (e.g. the Stop check) that the verify gate owns the checks.

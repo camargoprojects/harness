@@ -1,7 +1,7 @@
 import { api } from '../api';
 import { Card, ErrorNote } from '../components';
 import { usePolling } from '../hooks';
-import { usd } from '../lib/format';
+import { money } from '../lib/format';
 
 function Table({ rows }: { rows: [string, number][] }) {
   const sorted = [...rows].sort((a, b) => b[1] - a[1]);
@@ -10,10 +10,10 @@ function Table({ rows }: { rows: [string, number][] }) {
     <table className="w-full text-sm">
       <tbody>
         {sorted.map(([k, v]) => (
-          <tr key={k} className="border-t border-zinc-100">
+          <tr key={k} className="border-t border-line">
             <td className="py-1">{k}</td>
-            <td className="text-right font-mono">{usd(v)}</td>
-            <td className="w-16 text-right text-zinc-500">{total ? `${Math.round((v / total) * 100)}%` : ''}</td>
+            <td className="text-right font-mono">{money(v)}</td>
+            <td className="w-16 text-right text-fg-muted">{total ? `${Math.round((v / total) * 100)}%` : ''}</td>
           </tr>
         ))}
       </tbody>
@@ -23,17 +23,19 @@ function Table({ rows }: { rows: [string, number][] }) {
 
 export function CostsView() {
   const { data, error } = usePolling(api.costs, 10000, []);
-  if (!data) return <ErrorNote message={error} />;
+  if (!data) return <div className="p-6"><ErrorNote message={error} /></div>;
   const standard = data.by_mode.standard?.avg_usd ?? null;
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className="h-full overflow-y-auto">
+    <div className="mx-auto grid max-w-5xl gap-4 px-6 py-8 md:grid-cols-2">
+      <h1 className="text-lg font-semibold md:col-span-2">Custos</h1>
       <Card title={`Mês ${data.month}`}>
-        <p className="font-mono text-2xl">{usd(data.month_usd)}</p>
-        <p className="text-sm text-zinc-500">{data.runs_this_month} runs. No Pro, US$ é estimativa de consumo da cota.</p>
+        <p className="font-mono text-2xl">{money(data.month_usd)}</p>
+        <p className="text-sm text-fg-muted">{data.runs_this_month} runs. No Pro, US$ é estimativa de consumo da cota.</p>
       </Card>
       <Card title="Por modo (runs completos)">
         <table className="w-full text-sm">
-          <thead className="text-xs uppercase text-zinc-500">
+          <thead className="text-xs uppercase text-fg-muted">
             <tr>
               <th className="text-left">Modo</th>
               <th>ok</th>
@@ -43,12 +45,12 @@ export function CostsView() {
           </thead>
           <tbody>
             {Object.entries(data.by_mode).map(([mode, m]) => (
-              <tr key={mode} className="border-t border-zinc-100">
+              <tr key={mode} className="border-t border-line">
                 <td className="py-1">{mode}</td>
                 <td className="text-center">
                   {m.succeeded}/{m.runs}
                 </td>
-                <td className="text-right font-mono">{usd(m.avg_usd)}</td>
+                <td className="text-right font-mono">{money(m.avg_usd)}</td>
                 <td className="text-right">{m.avg_usd !== null && standard ? `${Math.round((m.avg_usd / standard) * 100)}%` : '-'}</td>
               </tr>
             ))}
@@ -61,6 +63,7 @@ export function CostsView() {
       <Card title="Por modelo">
         <Table rows={Object.entries(data.by_model)} />
       </Card>
+    </div>
     </div>
   );
 }

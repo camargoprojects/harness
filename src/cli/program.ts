@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Command, Option } from 'commander';
 import {
   abort,
@@ -119,9 +120,11 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
     .description('Open the local panel (runs, approvals, costs) on 127.0.0.1')
     .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
     .option('--open', 'open the panel in the browser')
-    .action(async (opts: { port: number; open?: boolean }) => {
-      const url = await startServer(env(), opts.port, !!opts.open);
-      deps.print(`Painel em ${url} (Ctrl-C para parar).`);
+    .option('--repo <path>', 'repository for runs started from the panel (default: current directory)')
+    .action(async (opts: { port: number; open?: boolean; repo?: string }) => {
+      const repo = resolve(opts.repo ?? process.cwd());
+      const url = await startServer(env(), opts.port, !!opts.open, repo);
+      deps.print(`Painel em ${url} (Ctrl-C para parar). Novos pedidos rodam em ${repo}.`);
     });
 
   program

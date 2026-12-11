@@ -21,10 +21,38 @@ function isInside(path: string): boolean {
   return !isAbsolute(clean) && !clean.startsWith('..');
 }
 
-// Deterministic checks the schema cannot express: paths exist and stay inside the repo, no contradictions.
-export function validatePlan(plan: PlanOutput, worktree: string): string[] {
+// True when a Claude Code permission rule such as `Bash(npx vitest *)` allows this exact command.
+function bashRuleAllows(rule: string, command: string): boolean {
+  const match = /^Bash\((.+)\)$/.exec(rule);
+  if (!match) return false;
+  const pattern = match[1]!;
+  if (!pattern.endsWith(' *')) return command === pattern;
+  const prefix = pattern.slice(0, -2);
+  return command === prefix || command.startsWith(`${prefix} `);
+}
+
+// The executor runs verify_cmd under the flavor allowlist; a command it cannot run blocks the subtask
+// (eval M2-11: denied pipes and `; echo` made Claude Code turn the shell off for the session).
+export function verifyCmdProblem(command: string, allow: string[]): string | null {
+  if (/[|;<>&$`\n]/.test(command.replace(/&&/g, ' '))) {
+    return 'uses shell operators (only && between commands is allowed: no pipes, ;, redirects or $)';
+  }
+  const denied = command
+    .split('&&')
+    .map((part) => part.trim())
+    .filter((part) => !allow.some((rule) => bashRuleAllows(rule, part)));
+  return denied.length ? `is not allowed for the executor: ${denied.join(', ')} (allowed: ${allow.join(', ')})` : null;
+}
+
+// Deterministic checks the schema cannot express: paths exist and stay inside the repo, no contradictions,
+// and, given the flavor allowlist, every verify_cmd is something the executor may run.
+export function validatePlan(plan: PlanOutput, worktree: string, allow?: string[]): string[] {
   const problems: string[] = [];
   for (const subtask of plan.subtasks) {
+    // A flavor that grants no shell commands has nothing to check the command against.
+    const shell = allow?.some((rule) => rule.startsWith('Bash(')) ? allow : undefined;
+    const commandProblem = shell ? verifyCmdProblem(subtask.verify_cmd, shell) : null;
+    if (commandProblem) problems.push(`${subtask.id}: verify_cmd "${subtask.verify_cmd}" ${commandProblem}`);
     for (const ref of subtask.context_files) {
       const path = stripRange(ref);
       if (!isInside(path)) problems.push(`${subtask.id}: context file outside the repository: ${ref}`);
@@ -39,7 +67,7 @@ export function validatePlan(plan: PlanOutput, worktree: string): string[] {
   return problems;
 }
 
-export function planPrompt(request: { prompt: string; acceptance: string[] }, flavorId: string, lean = false): string {
+export function planPrompt(request: { prompt: string; acceptance: string[] }, flavorId: string, lean = false, allow: string[] = []): string {
   const lines = [
     `Plan the following change in this repository (stack: ${flavorId}).`,
     '',
@@ -48,6 +76,10 @@ export function planPrompt(request: { prompt: string; acceptance: string[] }, fl
   ];
   if (request.acceptance.length) {
     lines.push('', '## Acceptance criteria given by the user (include all of them)', ...request.acceptance.map((a) => `- ${a}`));
+  }
+  const commands = allow.filter((rule) => rule.startsWith('Bash(')).map((rule) => rule.slice(5, -1));
+  if (commands.length) {
+    lines.push('', '## Commands the executor may run (verify_cmd must use only these)', ...commands.map((c) => `- \`${c}\``));
   }
   if (lean) {
     lines.push(
@@ -68,13 +100,13 @@ export function planGate(deps: GateDeps): GateHandler {
     const quick = run.mode === 'quick';
     let call = await callClaude(ctx, deps, {
       gate: 'plan',
-      prompt: planPrompt(request, deps.flavor.id, quick),
+      prompt: planPrompt(request, deps.flavor.id, quick, deps.flavor.permissions.allow),
       jsonSchema,
       ...(quick ? { effort: 'low' as const } : {}),
     });
     if (!call.result.ok) return { ...callOutcome(call), result: 'blocked', reason: failureReason('plan', call.result) };
 
-    let problems = problemsOf(call.result.structuredOutput, run.worktree);
+    let problems = problemsOf(call.result.structuredOutput, run.worktree, deps.flavor.permissions.allow);
     if (problems.length) {
       const first = call;
       // One correction round in the same session, then a human decides.
@@ -87,7 +119,7 @@ export function planGate(deps: GateDeps): GateHandler {
       });
       const outcome = callOutcome(call, first.result.costUsd, usageTokens(first.result.usage));
       if (!call.result.ok) return { ...outcome, result: 'blocked', reason: failureReason('plan', call.result) };
-      problems = problemsOf(call.result.structuredOutput, run.worktree);
+      problems = problemsOf(call.result.structuredOutput, run.worktree, deps.flavor.permissions.allow);
       if (problems.length) {
         return { ...outcome, result: 'blocked', reason: `Plan still invalid after one correction:\n${problems.join('\n')}` };
       }
@@ -102,13 +134,13 @@ export function planGate(deps: GateDeps): GateHandler {
   };
 }
 
-function problemsOf(output: unknown, worktree: string): string[] {
+function problemsOf(output: unknown, worktree: string, allow: string[]): string[] {
   if (output === undefined) {
     return ['You answered in text instead of calling the StructuredOutput tool.'];
   }
   const parsed = PlanOutputSchema.safeParse(output);
   if (!parsed.success) return parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
-  return validatePlan(parsed.data, worktree);
+  return validatePlan(parsed.data, worktree, allow);
 }
 
 export function replanPrompt(plan: PlanOutput, subtask: Subtask, reason: string): string {
@@ -156,7 +188,7 @@ export async function replanSubtask(
   const parsed = SubtaskSchema.safeParse(call.result.structuredOutput);
   if (!parsed.success) return { call, problem: 'the planner returned an invalid subtask' };
   if (parsed.data.id !== subtask.id) return { call, problem: `the planner changed the subtask id to ${parsed.data.id}` };
-  const problems = validatePlan({ ...plan, subtasks: [parsed.data] }, ctx.run.worktree);
+  const problems = validatePlan({ ...plan, subtasks: [parsed.data] }, ctx.run.worktree, deps.flavor.permissions.allow);
   if (problems.length) return { call, problem: problems.join('; ') };
   return { call, subtask: parsed.data };
 }

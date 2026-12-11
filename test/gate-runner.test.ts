@@ -35,6 +35,12 @@ describe('buildArgs', () => {
     expect(buildArgs(base)).not.toContain('--resume');
   });
 
+  it('passes per-session settings as JSON', () => {
+    const args = buildArgs({ ...base, settings: { enabledPlugins: { 'x@builtin': false } } });
+    expect(args[args.indexOf('--settings') + 1]).toBe('{"enabledPlugins":{"x@builtin":false}}');
+    expect(buildArgs(base)).not.toContain('--settings');
+  });
+
   it('never puts the prompt in argv', () => {
     expect(buildArgs({ ...base, prompt: 'rm -rf / ; echo $HOME' })).not.toContain('rm -rf / ; echo $HOME');
   });

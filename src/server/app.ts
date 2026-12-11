@@ -18,6 +18,7 @@ import {
 } from '../cli/commands.js';
 import { RequestSchema, type Run } from '../config/schemas.js';
 import { loadPipeline } from '../maestro/pipeline.js';
+import { branchDiff } from '../maestro/workspace.js';
 import { costSummary } from './costs.js';
 
 export interface ServerDeps {
@@ -26,6 +27,8 @@ export interface ServerDeps {
   // Random per `orc serve`; the panel gets it inside the HTML it is served.
   token: string;
   uiDir?: string;
+  // Repository for runs started from the panel when the request names none (`orc serve --repo`, or its cwd).
+  defaultRepo?: string;
   pollMs?: number;
   driveFn?: typeof drive;
 }
@@ -34,10 +37,11 @@ const RUN_ID = /^\d+$/;
 const FILE_NAME = /^[A-Za-z0-9][\w.-]*$/;
 const PIPELINE_ID = /^[a-z][a-z-]*$/;
 const TERMINAL: Run['status'][] = ['succeeded', 'failed', 'aborted'];
+const MAX_DIFF_BYTES = 4 * 1024 * 1024;
 
 const NewRunSchema = z.object({
   prompt: z.string().trim().min(1).optional(),
-  repo: z.string().min(1),
+  repo: z.string().min(1).optional(),
   pipeline: z.enum(['feature', 'plan-only', 'review-only']).default('feature'),
   base: z.string().min(1).optional(),
   mode: z.enum(['quick', 'standard', 'full']).optional(),
@@ -132,13 +136,29 @@ export function createApp(deps: ServerDeps): Hono {
     }
   };
   const view = (run: Run) => ({ ...run, active: driver.isActive(run.run_id) });
+  const fail = (c: Context, error: unknown) => c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
 
   app.get('/api/runs', (c) => c.json(listRuns(env, 100).map((run) => ({ ...view(run), prompt: promptOf(run.run_id) }))));
 
   app.get('/api/runs/:id', (c) => {
     const run = loadRun(c);
     if (!run) return c.json({ error: 'run not found' }, 404);
-    return c.json({ run: view(run), prompt: promptOf(run.run_id), artifacts: env.store.listArtifacts(run.run_id) });
+    return c.json({
+      run: view(run),
+      prompt: promptOf(run.run_id),
+      artifacts: env.store.listArtifacts(run.run_id),
+      gate_caps: env.config.budget.gate_usd,
+    });
+  });
+
+  app.get('/api/runs/:id/diff', (c) => {
+    const run = loadRun(c);
+    if (!run) return c.json({ error: 'run not found' }, 404);
+    try {
+      return c.json(branchDiff(run.repo, run.base, run.branch, MAX_DIFF_BYTES));
+    } catch (error) {
+      return fail(c, error);
+    }
   });
 
   app.get('/api/runs/:id/artifacts/:name', (c) => {
@@ -171,6 +191,8 @@ export function createApp(deps: ServerDeps): Hono {
     });
   });
 
+  app.get('/api/info', (c) => c.json({ repo: deps.defaultRepo ?? null }));
+
   app.get('/api/costs', (c) => c.json(costSummary(listRuns(env, Number.MAX_SAFE_INTEGER), env.now())));
 
   app.get('/api/pipelines/:id', (c) => {
@@ -184,7 +206,6 @@ export function createApp(deps: ServerDeps): Hono {
     const parsed = schema.safeParse(await c.req.json().catch(() => ({})));
     return parsed.success ? parsed.data : c.json({ error: z.prettifyError(parsed.error) }, 400);
   };
-  const fail = (c: Context, error: unknown) => c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
   const startIfFree = (c: Context, run: Run) => {
     const busy = driver.busyWith(run.repo);
     if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
@@ -195,11 +216,13 @@ export function createApp(deps: ServerDeps): Hono {
   app.post('/api/runs', async (c) => {
     const input = await body(c, NewRunSchema);
     if (input instanceof Response) return input;
-    const busy = driver.busyWith(input.repo);
+    const repo = input.repo ?? deps.defaultRepo;
+    if (!repo) return c.json({ error: 'No repository: start the panel with `orc serve --repo <path>`.' }, 400);
+    const busy = driver.busyWith(repo);
     if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
     try {
       const args: RunArgs = {
-        repo: input.repo,
+        repo,
         pipeline: input.pipeline,
         ...(input.prompt ? { prompt: input.prompt } : {}),
         ...(input.base ? { base: input.base } : {}),

@@ -33,11 +33,11 @@ export function gateTone(status: GateStatus | 'pending', current: boolean): Tone
 }
 
 export const TONE_CLASS: Record<Tone, string> = {
-  neutral: 'bg-zinc-100 text-zinc-600 border-zinc-300',
-  active: 'bg-sky-50 text-sky-800 border-sky-400',
-  waiting: 'bg-amber-50 text-amber-900 border-amber-400',
-  good: 'bg-emerald-50 text-emerald-800 border-emerald-400',
-  bad: 'bg-rose-50 text-rose-800 border-rose-400',
+  neutral: 'bg-raised text-fg-muted border-line',
+  active: 'bg-accent-soft text-accent border-accent/40',
+  waiting: 'bg-warn-soft text-warn border-warn/40',
+  good: 'bg-good-soft text-good border-good/40',
+  bad: 'bg-bad-soft text-bad border-bad/40',
 };
 
 export const needsYou = (run: Pick<Run, 'status'>) => run.status === 'awaiting_approval' || run.status === 'awaiting_human';
@@ -45,3 +45,27 @@ export const needsYou = (run: Pick<Run, 'status'>) => run.status === 'awaiting_a
 export function shortDate(iso: string): string {
   return iso.slice(0, 16).replace('T', ' ');
 }
+
+// pt-BR money for the panel: "US$ 0,461".
+export const money = (value: number | null | undefined, digits = 3) =>
+  value === null || value === undefined ? '-' : `US$ ${value.toFixed(digits).replace('.', ',')}`;
+
+export const shortModel = (model: string | undefined) => (model ? model.replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2') : '');
+
+export const RESULT_LABEL: Record<string, string> = { ok: 'ok', pass: 'aprovado', fail: 'reprovado' };
+
+export const TONE_TEXT: Record<Tone, string> = {
+  neutral: 'text-fg-muted',
+  active: 'text-accent',
+  waiting: 'text-warn',
+  good: 'text-good',
+  bad: 'text-bad',
+};
+
+export const TONE_DOT: Record<Tone, string> = {
+  neutral: 'bg-fg-subtle',
+  active: 'bg-accent',
+  waiting: 'bg-warn',
+  good: 'bg-good',
+  bad: 'bg-bad',
+};

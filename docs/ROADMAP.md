@@ -13,12 +13,12 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 
 | # | Ação | Desbloqueia | Status |
 |---|---|---|---|
-| U1 | `claude update` (mínimo 2.1.293) | Opus 5.5 no plan, advisor (M1-04), `orc doctor` verde | [ ] (está em 2.1.148) |
+| U1 | `claude update` (mínimo 2.1.293) | Opus 5.5 no plan, advisor (M1-04), `orc doctor` verde | [x] (2.1.341) |
 | U2 | `brew install gh gitleaks` + `gh auth login` | Entrega por PR, check de segredos, `orc review --pr N` | [ ] |
 | U3 | `sudo chown -R 501:20 ~/.npm` | `npm ci` no worktree sem cache temporário; `npx eslint` no review-only | [~] (ainda há pastas root em `~/.npm/_cacache`) |
-| U4 | Identidade do git | Commits | [x] |
+| U4 | Identidade do git (`~/.gitconfig` ainda com user.name "Seu Nome"; o 1º commit usou "Lucas Camargo" só na chamada) | Commits | [~] |
 | U5 | Aprovar o M1 (ordem abaixo) | Início do M1 | [x] |
-| U6 | OK para os runs reais das golden tasks (M2-11) | Primeiro relatório de evals | [ ] |
+| U6 | OK para os runs reais das golden tasks (M2-11) | Primeiro relatório de evals | [x] |
 
 ---
 
@@ -206,7 +206,64 @@ Acompanhamento da execução. As decisões e o porquê de cada escolha estão no
 - [x] `test/eval-run.test.ts`: Claude simulado, git e grader reais
 
 ### M2-11 — Primeira rodada real de evals
-- [!] Rodar as golden tasks com Haiku/Sonnet e registrar o resultado (depende de U6)
+- [x] 6 golden tasks com a configuração alvo (claude 2.1.341: plan Opus 5.5, execute Haiku 5.5 + advisor Opus, review/fix Sonnet 5.5), sem gitleaks (U2). Resultado em `evals/results/f158167.json` (marcado `*`: correção dos plugins embutidos ainda não commitada)
+  - 3/6 aprovadas, mas o grader escondido passou nas 6: todo código entregue estava certo. As 3 reprovações são atrito do harness (abaixo)
+  - US$ 1,08 no total; média US$ 0,18 por run; US$ 0,36 por tarefa aprovada
+  - O plan no Opus foi o gate mais caro nos runs aprovados (US$ 0,04 a 0,12, contexto de 17 mil a 31 mil tokens em cache)
+  - O advisor não foi consultado nenhuma vez (0 chamadas em 6 runs), nem no run em que o Haiku travou
+- [x] Correção feita durante a rodada: o claude 2.1.341 carrega 6 plugins embutidos (`cc-plugin-*`) que a checagem de isolamento barrou. Agora cada sessão os desliga via `--settings` (lista em `disabled_builtin_plugins` no config); a checagem continua estrita
+
+### M2-13 — Correções da primeira rodada de evals
+Decisões do usuário (2026-12-10): o review julga os critérios do pedido; a proteção de testes aceita acréscimos; comandos do executor sem pipe/echo, sem ampliar a allowlist.
+- [x] `trailing-slash`: com critérios no pedido, o review julga só esses (os do plano orientam o executor); o planner não cria critério sobre local de arquivo, nome de teste ou estrutura
+- [x] `body-tests`: a proteção de testes só marca teste existente alterado ou removido (`git diff --numstat`); acrescentar testes num arquivo existente passa
+- [x] `create-user`: o planner recebe a lista de comandos permitidos e o plano é rejeitado por código se o `verify_cmd` usar pipe, `;`, redirecionamento, `$` ou comando fora da allowlist; executor e fix rodam só o comando simples, sem git
+- [x] Segunda rodada (mesmo commit com as correções, ainda não commitadas): **6/6 aprovadas, 0 intervenções, US$ 0,86** (antes 3/6, 3 intervenções, US$ 1,08). Resultado da 1ª rodada em `evals/results/f158167.json`; a 2ª ficou no scratchpad porque teria o mesmo SHA
+- [x] Custo do plan no Opus (12 runs): 45% a 75% do custo dos runs limpos (US$ 0,04 a 0,12). Composição estimada: saída 45% a 55% (pensamento é ~55% a 60% dos tokens de saída), escrita de cache 35% a 45% (o Claude Code grava cache de 1 hora, a 2× o preço de entrada), leitura de cache ~10%. O planner lê só 2 a 7 arquivos; o prefixo do prompt é reaproveitado entre runs (o 1º run da hora grava ~11 mil tokens, os seguintes 2 mil a 6 mil). Alavanca restante: esforço do plan no modo standard (hoje o padrão do Opus 5.5, medium; o quick já usa low)
+- [x] Advisor: funciona em `-p` (teste com pedido explícito: Haiku consultou o Opus, US$ 0,038 por consulta, ~30× o custo do Haiku). Nos 12 runs o Haiku não precisou consultar. Sem mudança: forçar consulta custaria mais que o replanejamento que ela evitaria
+- [ ] Experimento proposto (precisa de OK, ~US$ 0,80): plan standard com esforço low, medido com a eval contra a 2ª rodada
+- [ ] `create-user` ainda custa US$ 0,46: o review (Sonnet) achou problemas reais em `src/server.ts` (leitura do corpo sem tratamento de erro) e o fix levou 2 iterações. Não é atrito do harness; observar nas próximas rodadas
+
+### M2-12 — Benchmark visual e redesenho do painel
+Feedback do usuário (2026-12-10): o visual do painel atual é datado ("parece de 2005"). As telas funcionam; o problema é o acabamento. A pesquisa de UI da Fase 1 (seção 9.1 do plano) falhou por limite de uso e nunca foi verificada.
+- [x] Benchmark com referências reais: Langfuse, Arize Phoenix, Temporal Web UI, Vibe Kanban, Linear; depois, a pedido do usuário, grafos de execução (LangGraph Studio, Dify, AI SDK Elements Workflow sobre React Flow, Langfuse trace graph)
+- [x] Para cada referência: o que copiar e o que evitar (registrado no canvas de direções)
+- [x] Direções em mockup estático no canvas https://claude.ai/artifact/5LJBhcRDovtJdGNF3joPBs (A console escuro, B linha do tempo clara, C workspace de agente, C escuro, C escuro com aba Grafo). **Escolhida: C escuro + aba Grafo** (2026-12-10)
+- [x] Design system: tokens em `ui/src/index.css` (neutros quentes, um acento laranja, cores de estado só para estado), tema escuro padrão e claro por botão na lateral, fontes do sistema (o painel não busca nada na rede). Componentes base em `ui/src/components.tsx`. shadcn/ui avaliado e não adotado: traria dependências (Radix) para poucos componentes simples
+- [x] Telas reimplementadas: lateral com runs, novo pedido, run em duas colunas (atividade por gate à esquerda; abas Mudanças, Grafo, Checks, Plano, Review à direita), gate, aprovações, custos. Diff próprio (`ui/src/lib/diff.ts`, sem `diff2html`) com os achados do review dentro do código e marca de "resolvido depois". Grafo vertical com cartões, setas por estado (percorrida, ao vivo, laço com contagem, gate humano) e as opções "ao vivo" e "seguir gate ativo". Rota nova `GET /api/runs/:id/diff` (branch contra a base, cortada em 4 MB) e tetos por gate no detalhe do run
+- [x] Validar com screenshots (Chrome headless sobre os runs da 2ª rodada) e com o usuário no navegador, com um run real (0014, quick, US$ 0,10, 27s). 1º retorno aplicado: o topo do run virou só um mini fluxograma (gates concluídos, laço do fix embaixo, "Abrir grafo"); o "Novo pedido" ficou só com pedido, pipeline e modo. O repositório vem de `orc serve --repo <caminho>` (padrão: a pasta onde o serve roda), mostrado no subtítulo; critérios saem do próprio pedido
+
+### M2-14 — Evolução do painel (follow-ups do redesenho)
+O M2-12 entregou a direção C escura com a aba Grafo. Estes itens ficaram de fora ou apareceram no uso real (run 0014). Ordem sugerida: correções, depois o que mais tira atrito do dia a dia.
+
+**Correções**
+- [ ] Grafo e faixa do topo: um gate pulado (review no quick) acende a seta que entra nele como percorrida. Tratar `skipped` como "não percorrido" na seta e mostrar o motivo do pulo no cartão
+- [ ] Motivos vindos do motor (modo, profundidade do review, notas de evento) aparecem em inglês; mapear para pt-BR na exibição, mantendo o artefato em inglês (D25)
+- [ ] Runs antigos parados em "aguardando você" (0004, 0006, 0007 da 1ª rodada) poluem Aprovações: ação de arquivar ou abortar direto da lista
+
+**Fluxo de trabalho**
+- [ ] Aprovar o plano dentro da tela do run (faixa no topo quando o run pausa), sem ir para Aprovações; mostrar o plano ao lado da decisão
+- [ ] Clicar num gate abre um painel lateral com o detalhe (artefatos, chamadas de ferramenta com resultado, tokens de contexto) em vez de trocar de página; a página de gate ainda é o layout antigo só com as cores novas
+- [ ] Novo pedido: escolher o repositório entre os já usados, sem reiniciar o `orc serve`; área "avançado" recolhida com critérios de aceite, base e orçamento para quem quiser
+- [ ] Lista de runs: busca, filtro por status e agrupamento ("precisa de você", "rodando", "recentes")
+- [ ] Atualização ao vivo da lista por SSE em vez de polling a cada 3s; rolagem automática da atividade enquanto o run roda
+
+**Diff e review**
+- [ ] Diff lado a lado como opção; recolher trechos sem mudança; árvore de arquivos para runs grandes
+- [ ] Realce de sintaxe (avaliar `shiki` ou similar: é dependência nova, justificar pelo ganho de leitura)
+- [ ] Ancorar achados pela citação (`quote`) quando as linhas mudaram depois do review, não só pelo número da linha
+- [ ] Marcar concordo/discordo por achado (amostragem humana do plano, seção 4.2) e guardar como dado para evals do reviewer
+
+**Visões novas**
+- [ ] Custos com gráficos (por dia, por gate, por modelo) e progresso contra um teto mensal
+- [ ] Evals no painel: resultados por commit do harness (`evals/results/*.json`), lado a lado com o baseline
+- [ ] Lições (M3): candidatas para aprovar ou aposentar, e quais foram carregadas em cada gate
+
+**Qualidade**
+- [ ] Pacote do painel passa de 500 kB por causa do React Flow: carregar o grafo sob demanda (code splitting)
+- [ ] Responsividade abaixo de 1280px (hoje as colunas empilham sem cuidado) e checagem de contraste do tema claro
+- [ ] Atalhos de teclado (próximo/anterior run, trocar aba)
+- [ ] Script de capturas do painel no repositório (Chrome headless via CDP, sem dependência nova) para comparar o visual antes e depois de cada mudança
 
 ## M2 a M4 (resumo)
 
@@ -238,3 +295,8 @@ Cada milestone é detalhado em atividades pequenas, como o M1 acima, ao fim do a
 | 2026-12-10 | M1 fechado com runs reais: quick = 19% do standard (US$ 0,008 vs 0,041) |
 | 2026-12-10 | M2-01 a M2-08: `orc serve` e painel (runs, run, gate, aprovações, custos) |
 | 2026-12-10 | M2-09 e M2-10: 6 golden tasks com graders escondidos; `orc eval` e `orc eval report` |
+| 2026-12-10 | M2-12 aberto: benchmark visual e redesenho do painel (feedback: visual datado) |
+| 2026-12-10 | M2-11: primeira eval real, 3/6 aprovadas (código certo nas 6), US$ 1,08; M2-13 aberto com as correções |
+| 2026-12-10 | M2-13: correções aplicadas; 2ª rodada 6/6, US$ 0,86; investigação do plan e do advisor registrada |
+| 2026-12-10 | M2-12: direção C escura + aba Grafo escolhida e implementada (tokens, 6 telas, diff com achados, grafo vertical); validada com o run real 0014 (quick, US$ 0,10) |
+| 2026-12-10 | M2-14 aberto: follow-ups de evolução do painel |

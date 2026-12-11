@@ -1,6 +1,128 @@
 @import "tailwindcss";
 
-/* The panel has one light theme; without this, React Flow follows the OS dark mode. */
-html {
+/* Design tokens. Dark is the default; [data-theme="light"] on <html> switches. Colors are warm neutrals with one
+   orange accent; status colors are reserved for state (good, bad, waiting). */
+:root {
+  color-scheme: dark;
+  --canvas: #0c0a09;
+  --panel: #151210;
+  --surface: #1c1917;
+  --raised: #24201d;
+  --line: #2a2522;
+  --line-strong: #3a3430;
+  --fg: #e7e5e4;
+  --fg-muted: #a8a29e;
+  --fg-subtle: #78716c;
+  --accent: #f97316;
+  --accent-strong: #ea580c;
+  --accent-soft: #431407;
+  --good: #4ade80;
+  --good-soft: #052e16;
+  --bad: #f87171;
+  --bad-soft: #3a1212;
+  --warn: #fbbf24;
+  --warn-soft: #3b2a06;
+  --loop: #f59e0b;
+  --diff-add: #0b2816;
+  --diff-del: #3a1212;
+  --grid-dot: #2a2522;
+}
+
+[data-theme="light"] {
   color-scheme: light;
+  --canvas: #faf9f7;
+  --panel: #f5f5f4;
+  --surface: #ffffff;
+  --raised: #f5f5f4;
+  --line: #e7e5e4;
+  --line-strong: #d6d3d1;
+  --fg: #1c1917;
+  --fg-muted: #57534e;
+  --fg-subtle: #78716c;
+  --accent: #c2410c;
+  --accent-strong: #ea580c;
+  --accent-soft: #ffedd5;
+  --good: #15803d;
+  --good-soft: #dcfce7;
+  --bad: #b91c1c;
+  --bad-soft: #fee2e2;
+  --warn: #a16207;
+  --warn-soft: #fef3c7;
+  --loop: #d97706;
+  --diff-add: #f0fdf4;
+  --diff-del: #fef2f2;
+  --grid-dot: #e7e5e4;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-loop: var(--loop);
+  --color-diff-add: var(--diff-add);
+  --color-diff-del: var(--diff-del);
+  /* No web fonts: the panel is offline, so it uses the system UI and mono faces. */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* React Flow: edges and handles follow the tokens; the canvas shows the panel behind it. */
+.react-flow {
+  --xy-background-color: transparent;
+}
+.react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+.react-flow__edge-textbg {
+  fill: var(--surface);
+}
+.react-flow__controls-button {
+  background: var(--surface);
+  border-color: var(--line);
+  fill: var(--fg-muted);
+}
+
+@keyframes orc-flow {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+.orc-flow {
+  animation: orc-flow 0.8s linear infinite;
 }

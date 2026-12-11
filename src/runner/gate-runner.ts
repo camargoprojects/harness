@@ -15,6 +15,8 @@ export interface RunnerOptions {
   pluginDirs?: string[];
   mcpConfig?: string;
   settingSources?: string;
+  // Extra settings for this session only (--settings), e.g. turning off built-in plugins.
+  settings?: Record<string, unknown>;
   permissionMode?: 'default' | 'acceptEdits' | 'dontAsk' | 'plan';
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   advisor?: string;
@@ -65,6 +67,7 @@ export function buildArgs(options: RunnerOptions): string[] {
   args.push('--model', options.model);
   args.push('--max-budget-usd', String(options.maxBudgetUsd));
   args.push('--setting-sources', options.settingSources ?? 'project,local');
+  if (options.settings) args.push('--settings', JSON.stringify(options.settings));
   args.push('--strict-mcp-config');
   if (options.mcpConfig) args.push('--mcp-config', options.mcpConfig);
   // Keeps the system prompt identical across machines and runs, so the prompt cache is reused.

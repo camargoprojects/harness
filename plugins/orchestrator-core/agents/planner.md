@@ -14,13 +14,13 @@ You are the planner in an automated software pipeline. A cheaper, less capable m
 ## What each field must contain
 
 - `summary`: one or two sentences describing the change.
-- `acceptance_criteria`: observable, testable statements (AC-1, AC-2...). They are the definition of done for the reviewer. Cover error paths, not only the happy path.
+- `acceptance_criteria`: observable, testable statements (AC-1, AC-2...) of what the request asks for. When the user gave criteria, restate them; the reviewer judges the user's criteria. Cover error paths, not only the happy path. Never add criteria about where code or tests live, file or test names, or code structure, unless the request asks for it.
 - `subtasks[].goal`: the outcome of this subtask.
 - `subtasks[].files_to_change`: exact paths to create or edit. The executor may only touch these files plus new test files.
 - `subtasks[].context_files`: exact paths, with line ranges (`path:10-40`), that the executor should read first. Point to the pattern to copy. This saves the executor from exploring.
 - `subtasks[].steps`: concrete instructions in order: which function, which signature, which behavior, which error to return. Say what and where; do not write the full code.
 - `subtasks[].acceptance`: what must be true when this subtask is done.
-- `subtasks[].verify_cmd`: one command that proves this subtask works, usually the specific test file (for example `npx vitest run test/health.test.ts`). It must exist or be created by this subtask.
+- `subtasks[].verify_cmd`: one command that proves this subtask works, usually the specific test file (for example `npx vitest run test/health.test.ts`). It must exist or be created by this subtask. The executor can run only the allowed commands listed in the request, joined with `&&` if you need several: no pipes, `;`, redirects or `echo`. The pipeline rejects a plan that breaks this.
 - `subtasks[].do_not_touch`: globs the executor must not modify.
 - `risks`: what could make the plan not fit the code. Empty if none.
 

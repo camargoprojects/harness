@@ -42,11 +42,14 @@ export function evidenceProblem(finding: Finding, worktree: string, changed: Set
 export type Criterion = PlanOutput['acceptance_criteria'][number];
 
 // The plan's criteria; without a plan (review-only), the ones given with --acceptance.
+// The user's criteria when the request has them: criteria the planner added are guidance for the executor,
+// not grounds to fail a review (eval M2-11: an invented "tests go in file X" failed a correct run).
 export function acceptanceCriteria(store: RunStore, runId: string, requested: string[]): Criterion[] {
+  if (requested.length) return requested.map((text, i) => ({ id: `AC-${i + 1}`, text }));
   try {
     return parseArtifact(PlanOutputSchema, store.readArtifact(runId, 'plan.json'), 'plan.json').acceptance_criteria;
   } catch {
-    return requested.map((text, i) => ({ id: `AC-${i + 1}`, text }));
+    return [];
   }
 }
 

@@ -128,6 +128,22 @@ describe('intake classifier and effort', () => {
     expect(at('execute', { ...ctx, config: ConfigSchema.parse({ advisors: {} }) })).toBeUndefined();
   });
 
+  it('turns off the Claude Code built-in plugins in every gate session; the list is configurable', () => {
+    const settings = (c: AssemblerContext) => assembleGate({ gate: 'review', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, c).options.settings;
+    const disabled = settings(ctx)?.enabledPlugins as Record<string, boolean>;
+    expect(disabled['cc-plugin-easel@builtin']).toBe(false);
+    expect(Object.values(disabled).every((on) => on === false)).toBe(true);
+    expect(settings({ ...ctx, config: ConfigSchema.parse({ disabled_builtin_plugins: ['cc-plugin-new'] }) })).toEqual({
+      enabledPlugins: { 'cc-plugin-new@builtin': false },
+    });
+    expect(settings({ ...ctx, config: ConfigSchema.parse({ disabled_builtin_plugins: [] }) })).toBeUndefined();
+    // Turning them off is the fix; the isolation check still rejects any that load.
+    const init = { sessionId: 's', model: 'm', tools: [], mcpServers: [], plugins: ['cc-plugin-easel'], skills: [] };
+    expect(isolationViolations(init, { tools: [], mcpServers: [], plugins: [], personalSkills: [] })).toEqual([
+      'unexpected plugin: cc-plugin-easel',
+    ]);
+  });
+
   it('lets a call override the effort of its gate profile', () => {
     expect(assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2 }, ctx).options.effort).toBeUndefined();
     expect(assembleGate({ gate: 'plan', cwd: '/w', prompt: 'p', remainingBudgetUsd: 2, effort: 'low' }, ctx).options.effort).toBe('low');

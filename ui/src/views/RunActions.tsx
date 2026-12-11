@@ -24,7 +24,7 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
   const canAbort = !['succeeded', 'failed', 'aborted'].includes(run.status);
   return (
     <div className="space-y-2">
-      {run.pause && <p className="text-sm text-amber-900">Motivo: {run.pause.reason}</p>}
+      {run.pause && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>}
       {run.status === 'awaiting_approval' && (
         <div className="flex flex-wrap items-center gap-2">
           <input className={inputClass} placeholder="Nota (opcional)" value={text} onChange={(e) => setText(e.target.value)} />

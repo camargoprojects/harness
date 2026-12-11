@@ -73,6 +73,24 @@ export function diffStats(worktree: string, base: string): { files: string[]; li
   };
 }
 
+// The run branch against its base, for the panel; read from the repository, so it works after the worktree is gone.
+// A diff over `maxBytes` comes back cut, with `truncated` set.
+export function branchDiff(repo: string, base: string, branch: string, maxBytes: number): { diff: string; truncated: boolean } {
+  try {
+    const diff = execFileSync('git', ['diff', '--no-color', '--no-ext-diff', `${base}...${branch}`, '--'], {
+      cwd: repo,
+      encoding: 'utf8',
+      maxBuffer: maxBytes,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { diff, truncated: false };
+  } catch (error) {
+    const e = error as { code?: string; stdout?: string; stderr?: Buffer | string };
+    if (e.code === 'ENOBUFS') return { diff: (e.stdout ?? '').slice(0, maxBytes), truncated: true };
+    throw new Error(`git diff failed${e.stderr ? `: ${e.stderr.toString().trim()}` : ''}`, { cause: error });
+  }
+}
+
 export function changedFiles(worktree: string, base: string): string[] {
   const out = git(worktree, ['diff', '--name-only', `${base}...HEAD`]);
   return out ? out.split('\n') : [];

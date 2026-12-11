@@ -137,7 +137,10 @@ export async function callClaude(
 
   const result = await deps.claude({ ...assembled.options, signal: controller.signal, onMessage });
   if (violations.length) {
-    throw new Error(`Isolation violation in gate "${spec.gate}": ${violations.join('; ')}`);
+    const hint = violations.some((v) => v.startsWith('unexpected plugin: cc-plugin-'))
+      ? ' (a Claude Code built-in plugin: if it is harmless, add it to disabled_builtin_plugins in config.yaml)'
+      : '';
+    throw new Error(`Isolation violation in gate "${spec.gate}": ${violations.join('; ')}${hint}`);
   }
   const advisor = advisorUse(assembled.options.advisor, advisorCalls, result);
   return {

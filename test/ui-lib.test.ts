@@ -2,11 +2,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { OrcEvent, Run } from '../src/config/schemas.js';
+import type { Finding, OrcEvent, Run } from '../src/config/schemas.js';
 import { parsePipeline } from '../src/maestro/pipeline.js';
+import { activity, duration, type GateBlock } from '../ui/src/lib/activity.js';
+import { anchorFindings, parseDiff } from '../ui/src/lib/diff.js';
 import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls } from '../ui/src/lib/events.js';
-import { gateTone, runTone, usd } from '../ui/src/lib/format.js';
-import { COLUMN_WIDTH, pipelineGraph } from '../ui/src/lib/graph.js';
+import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
+import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
+import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
 import { gatePath, parseRoute } from '../ui/src/lib/route.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -79,5 +82,180 @@ describe('panel formatting and events', () => {
     const names = ['plan.json', 'plan.md', 'plan-original.json', 'verify-1.json', 'verify.json', 'review-1.json', 'delivery.json', 'request.json'];
     expect(artifactsForGate('plan', names)).toEqual(['plan.json', 'plan.md', 'plan-original.json']);
     expect(artifactsForGate('verify', names)).toEqual(['verify-1.json', 'verify.json']);
+  });
+});
+
+describe('panel redesign (M2-12)', () => {
+  const started = (seq: number, gate: OrcEvent['gate']) => event(seq, 'gate.started', { attempt: 1 }, gate);
+  // Run 0013 of the second eval round: review failed twice, fix ran twice.
+  const path: OrcEvent['gate'][] = ['intake', 'plan', 'execute', 'verify', 'review', 'fix', 'verify', 'review', 'fix', 'verify', 'review', 'deliver', 'retro'];
+  const events = path.map((gate, i) => started(i + 1, gate));
+
+  it('stacks the main path top to bottom and puts fix beside verify and review', () => {
+    const { nodes, edges } = flowGraph(pipeline('feature'));
+    const at = (id: string) => nodes.find((n) => n.id === id)!;
+    expect(['intake', 'plan', 'execute', 'verify', 'review', 'deliver', 'retro'].map((g) => [at(g).x, at(g).y])).toEqual(
+      [0, 1, 2, 3, 4, 5, 6].map((i) => [0, i * FLOW_ROW]),
+    );
+    expect(at('fix')).toMatchObject({ x: FLOW_SIDE_X, side: true });
+    expect(at('fix').y).toBeGreaterThan(at('verify').y);
+    expect(at('fix').y).toBeLessThan(at('review').y);
+    expect(edges.find((e) => e.id === 'plan->execute')).toMatchObject({ sourceHandle: 'bottom', targetHandle: 'top' });
+    expect(edges.find((e) => e.id === 'review->fix')).toMatchObject({ sourceHandle: 'right-out', targetHandle: 'left-in' });
+    expect(edges.find((e) => e.id === 'fix->verify')).toMatchObject({ sourceHandle: 'left-out', targetHandle: 'right-in' });
+  });
+
+  it('counts the edges the run really took, not the ones the pipeline allows', () => {
+    const counts = traversals(events);
+    expect(counts.get('review->fix')).toBe(2);
+    expect(counts.get('fix->verify')).toBe(2);
+    expect(counts.has('verify->fix')).toBe(false);
+    const run = { status: 'succeeded', mode: 'standard', current_gate: null, gates: {} } as unknown as Run;
+    const { edges } = flowGraph(pipeline('feature'), run, events);
+    expect(edges.find((e) => e.id === 'verify->fix')).toMatchObject({ state: 'idle', count: 0 });
+    expect(edges.find((e) => e.id === 'review->fix')).toMatchObject({ state: 'done', count: 2 });
+  });
+
+  it('marks only the edge into the running gate as live, and only while the run is driven', () => {
+    const upTo = events.slice(0, 8); // ... fix, verify, review (attempt 2)
+    const gates = { review: { status: 'running', attempts: 2 } };
+    const run = { status: 'running', mode: 'standard', current_gate: 'review', gates, active: true } as unknown as Run & { active: boolean };
+    const live = flowGraph(pipeline('feature'), run, upTo).edges.filter((e) => e.state === 'live');
+    expect(live.map((e) => e.id)).toEqual(['verify->review']);
+    expect(flowGraph(pipeline('feature'), { ...run, active: false }, upTo).edges.some((e) => e.state === 'live')).toBe(false);
+  });
+
+  it('says whether the plan waits for a person in this run mode', () => {
+    const edge = (mode: string) =>
+      flowGraph(pipeline('feature'), { status: 'running', mode, current_gate: 'plan', gates: {} } as unknown as Run).edges.find((e) => e.id === 'plan->execute');
+    expect(edge('standard')?.approval).toBe('auto');
+    expect(edge('full')?.approval).toBe('human');
+    expect(flowGraph(pipeline('feature')).edges.find((e) => e.id === 'execute->verify')?.approval).toBeUndefined();
+  });
+
+  const diff = [
+    'diff --git a/src/server.ts b/src/server.ts',
+    'index 1111111..2222222 100644',
+    '--- a/src/server.ts',
+    '+++ b/src/server.ts',
+    '@@ -5,3 +5,4 @@ const server = createServer(async (req, res) => {',
+    '   const url = req.url ?? "/";',
+    '-  const result = route(url);',
+    '+  let raw = "";',
+    '+  for await (const chunk of req) raw += chunk;',
+    '   res.end();',
+    'diff --git a/test/new.test.ts b/test/new.test.ts',
+    'new file mode 100644',
+    '--- /dev/null',
+    '+++ b/test/new.test.ts',
+    '@@ -0,0 +1 @@',
+    '+it("works", () => {});',
+    '\\ No newline at end of file',
+    'diff --git a/old.txt b/old.txt',
+    'deleted file mode 100644',
+    '--- a/old.txt',
+    '+++ /dev/null',
+    '@@ -1 +0,0 @@',
+    '-gone',
+    'diff --git a/logo.png b/logo.png',
+    'Binary files a/logo.png and b/logo.png differ',
+    'diff --git a/a.ts b/b.ts',
+    'similarity index 100%',
+    'rename from a.ts',
+    'rename to b.ts',
+    '',
+  ].join('\n');
+
+  it('parses a git diff with line numbers on both sides', () => {
+    const files = parseDiff(diff);
+    expect(files.map((f) => [f.path, f.status, f.additions, f.deletions])).toEqual([
+      ['src/server.ts', 'modified', 2, 1],
+      ['test/new.test.ts', 'added', 1, 0],
+      ['old.txt', 'deleted', 0, 1],
+      ['logo.png', 'modified', 0, 0],
+      ['b.ts', 'renamed', 0, 0],
+    ]);
+    expect(files[0]!.hunks[0]!.lines).toEqual([
+      { kind: 'ctx', old: 5, new: 5, text: '  const url = req.url ?? "/";' },
+      { kind: 'del', old: 6, text: '  const result = route(url);' },
+      { kind: 'add', new: 6, text: '  let raw = "";' },
+      { kind: 'add', new: 7, text: '  for await (const chunk of req) raw += chunk;' },
+      { kind: 'ctx', old: 7, new: 8, text: '  res.end();' },
+    ]);
+    expect(files[2]!.oldPath).toBe('old.txt');
+    expect(files[3]!.binary).toBe(true);
+    expect(files[4]!.oldPath).toBe('a.ts');
+  });
+
+  it('puts a finding under the last line of its range when the diff shows it, else above the file', () => {
+    const file = parseDiff(diff)[0]!;
+    const shown = { file: 'src/server.ts', lines: [6, 7] };
+    const hidden = { file: 'src/server.ts', lines: [40, 41] };
+    const other = { file: 'src/app.ts', lines: [6, 7] };
+    const { byLine, loose } = anchorFindings(file, [shown, hidden, other]);
+    expect([...byLine.entries()]).toEqual([[7, [shown]]]);
+    expect(loose).toEqual([hidden]);
+  });
+
+  it('groups events into one block per gate execution, with its own cost and tool calls', () => {
+    const items = activity([
+      event(1, 'run.created'),
+      started(2, 'review'),
+      event(3, 'tool.called', { tool: 'Read', file_path: '/w/src/a.ts' }, 'review'),
+      event(4, 'cost.updated', { gate_cost_usd: 0.05 }, 'review'),
+      event(5, 'gate.completed', { status: 'succeeded', result: 'fail' }, 'review'),
+      started(6, 'review'),
+      event(7, 'cost.updated', { gate_cost_usd: 0.09 }, 'review'),
+      event(8, 'escalation.raised', { reason: 'fix limit' }, 'review'),
+    ], '/w');
+    expect(items.map((i) => i.kind)).toEqual(['run', 'gate', 'gate']);
+    const [, first, second] = items as [unknown, GateBlock, GateBlock];
+    expect(first).toMatchObject({ result: 'fail', status: 'succeeded', tools: [{ tool: 'Read', text: 'Read src/a.ts' }] });
+    expect(first.costUsd).toBeCloseTo(0.05);
+    expect(second.costUsd).toBeCloseTo(0.04);
+    expect(second.endedAt).toBeUndefined();
+    expect(second.notes).toEqual([{ seq: 8, text: 'escalado: fix limit', tone: 'bad' }]);
+    expect(duration('2026-12-10T22:02:54Z', '2026-12-10T22:04:56Z')).toBe('2m 02s');
+    expect(duration('2026-12-10T22:02:54Z', '2026-12-10T22:03:03Z')).toBe('9s');
+  });
+
+  it('orders review iterations and marks the findings a later review no longer raises', () => {
+    expect(iterationFiles(['review.json', 'review-10.json', 'review-2.json', 'verify-1.json'], 'review')).toEqual(['review-2.json', 'review-10.json']);
+    expect(iterationFiles(['review.json'], 'review')).toEqual(['review.json']);
+    const finding = (id: string, rubric: string) => ({ id, severity: 'major', rubric_id: rubric, file: 'src/server.ts', lines: [8, 9], quote: 'q', problem: 'p', suggested_fix: 's' }) as Finding;
+    const tagged = tagFindings([
+      { iteration: 1, findings: [finding('F-1', 'R-04'), finding('F-2', 'R-05')] },
+      { iteration: 2, findings: [finding('F-1', 'R-05')] },
+    ]);
+    expect(tagged.map((f) => [f.iteration, f.rubric_id, f.resolved])).toEqual([
+      [1, 'R-04', true],
+      [1, 'R-05', false],
+      [2, 'R-05', false],
+    ]);
+  });
+
+  it('lays the header strip left to right, with fix under review and loops on top and bottom handles', () => {
+    const gates = Object.fromEntries(['intake', 'plan', 'execute', 'verify', 'review', 'fix', 'deliver', 'retro'].map((g) => [g, { status: 'succeeded', attempts: 1 }]));
+    const run = { status: 'succeeded', mode: 'standard', current_gate: null, gates } as unknown as Run;
+    const { nodes, edges, done, total } = miniGraph(pipeline('feature'), run, events);
+    const at = (id: string) => nodes.find((n) => n.id === id)!;
+    expect(['intake', 'plan', 'execute', 'verify', 'review'].map((g) => at(g).x)).toEqual([0, 1, 2, 3, 4].map((i) => i * MINI_COL));
+    expect(at('fix')).toMatchObject({ x: at('review').x, y: MINI_ROW });
+    expect(edges.find((e) => e.id === 'verify->review')).toMatchObject({ sourceHandle: 'r', targetHandle: 'l', loop: false, state: 'done' });
+    expect(edges.find((e) => e.id === 'review->fix')).toMatchObject({ sourceHandle: 'b-out', targetHandle: 't-in', loop: true, count: 2 });
+    expect(edges.find((e) => e.id === 'fix->verify')).toMatchObject({ sourceHandle: 't-out', targetHandle: 'b-in', loop: true });
+    expect([done, total]).toEqual([8, 8]);
+    // A clean run never needs fix, so fix does not count towards the total.
+    const clean = { ...run, gates: { ...gates, fix: undefined } } as unknown as Run;
+    expect(miniGraph(pipeline('feature'), clean).total).toBe(7);
+    // Gates a quick run skips count as done.
+    const quick = { ...clean, gates: { ...clean.gates, review: { status: 'skipped', attempts: 0 } } } as unknown as Run;
+    expect(miniGraph(pipeline('feature'), quick).done).toBe(7);
+  });
+
+  it('formats money in pt-BR and shortens model ids', () => {
+    expect(money(0.461)).toBe('US$ 0,461');
+    expect(money(1.94, 2)).toBe('US$ 1,94');
+    expect(shortModel('claude-sonnet-5-5')).toBe('sonnet 5.5');
   });
 });
