@@ -299,7 +299,6 @@ Pedido do usuário: ver o harness funcionando por dentro (o que cada etapa leu d
 - [x] Aba Contexto no run: chips por etapa e por sessão, barra de composição do contexto inicial, instruções do repo, lições carregadas e não carregadas com o motivo, entradas, isolamento; cada etapa da atividade ganha a linha "contexto: CLAUDE.md · 1 lição · 12.448 tokens", que abre a aba
 - [x] Página Memória (`/memory`, contador de candidatas na barra lateral): candidatas, ativas e aposentadas, com regra, porquê, exemplo e run de origem; aprovar (com globs e palavras opcionais), descartar e aposentar (`GET /api/lessons`, `POST /api/lessons/:id/approve|retire`, Zod e id validado)
 - [x] Prova de ponta a ponta (2026-12-11, claude 2.1.341): sondas de US$ 0,0004 a 0,0012 com as flags das etapas confirmam que a sessão lê `CLAUDE.md` e regras sem `paths`, e não lê `AGENTS.md` sem import. Pelo painel: lição "Wrap request body reads" aprovada com `src/**` + "body"; run 0002 (pedido digitado na caixa única, "Rodar") carregou a lição em plan, execute e review (contador `loaded: 3`) e o `CLAUDE.md` em todas as etapas; o executor envolveu a leitura do body em try/catch com 400/500, review aprovado com 2 achados minor. US$ 0,203. No run 0013, sem a lição, o mesmo ponto foi achado major (R-04). Uma amostra só: indica, não prova, efeito da lição
-- [ ] Lições de escopo `project` ficam presas ao caminho absoluto do repositório: as propostas em evals (repos novos a cada rodada) nunca valem em outro lugar. Decidir: escopo por remote/nome do repo, ou promover para `flavor` ao aprovar
 - [ ] Contador de candidatas na barra lateral demora até 15 s para atualizar depois de aprovar (recarregar junto com a página)
 - [x] Evals refeitas fora da pasta temporária (2026-12-11, commit `bbd6e40`, sem gitleaks; `evals/results/bbd6e40.json`, marcado `*` pelo flavor sem gitleaks): **6/6 aprovadas, 0 intervenções, US$ 0,73** (2ª rodada do M2-13, sem CLAUDE.md: 6/6, US$ 0,86). Os gates leram o `CLAUDE.md` (~400 tokens a mais no contexto inicial, custo desprezível). Diferenças por tarefa: `create-user` US$ 0,46 → 0,29 (1 ciclo de fix em vez de 2; o 1º review achou o mesmo major da leitura do body, então o CLAUDE.md não o evitou); `not-found-helper` 0,066 → 0,046 (sem fix); `body-tests` e `health` ficaram mais caras porque o classificador do intake escolheu `standard` em vez de `quick` (3 de 3 vezes `quick` antes, agora `standard` alegando várias camadas: hipótese de que o CLAUDE.md, com a seção de arquitetura, empurra o classificador para o modo mais caro). Uma amostra por tarefa: variação entre runs é da mesma ordem
 - [ ] Testar o intake sem as instruções do repositório (ou com instrução explícita de ignorá-las para decidir o modo) e medir se `body-tests`/`health` voltam ao `quick`
@@ -323,18 +322,98 @@ Pergunta: com as mesmas tarefas, o harness é mais rápido e mais certeiro que u
 - [ ] Tarefas onde a acurácia possa separar os lados: repositório maior, mudanças em vários módulos, requisitos ambíguos
 - [ ] Evals e baseline no painel (ver M2-14)
 
-## M2 a M4 (resumo)
+## Próximos marcos
 
-| Milestone | Objetivo | Status |
+Reorganizado em 2026-12-11 a partir da discussão sobre flavors, contexto e escala. Direção: o motor (este repositório) é genérico; o contexto de cada projeto e produto mora no próprio repositório, em `.orchestrator/`; os dados e preferências de cada pessoa ficam na máquina, em `~/.orchestrator`. Detalhes na seção "Visão" abaixo.
+
+| Milestone | Objetivo | Ordem | Status |
+|---|---|---|---|
+| M2 | Painel web, golden tasks, relatório baseline × Orchestrator; fechar com o uso no dia a dia | 1 | [~] (detalhado acima) |
+| M3 | Contexto no repositório: `.orchestrator/` com flavor do projeto, comandos, lições e regras de segurança | 2 | [ ] |
+| M4 | Outras linguagens: detecção por matriz de pesos, parsers por formato, flavors base Java e .NET | 4 (quando surgir um projeto Java ou C#) | [ ] |
+| M5 | Produto e conhecimento: camada de produto sobre a stack e base de conhecimento por produto | 3 | [ ] |
+| M6 | Escala e operação: N pessoas, distribuição versionada, shadow mode, revisão de modelos e limiares | 5 | [ ] |
+
+Em todos os marcos as evals são a régua: cada marco fecha com uma rodada (ver também o item das tarefas que separam a acurácia, no M2-17). Cada marco é detalhado em atividades pequenas quando começar; os itens abaixo são o escopo combinado.
+
+### Para fechar o M2 (uso no dia a dia em projetos reais)
+
+Itens já listados acima; esta é a ordem sugerida:
+- Segurar a suspensão do Mac enquanto houver run ativo (M2-17)
+- Instalação do plugin em um passo, com build automático (M2-15)
+- Painel sempre disponível sem `orc serve` manual e `orc doctor` como checklist no painel (M2-15)
+- U2 (gitleaks e gh): sem o gitleaks o check `secrets` dá "command not found" e nenhum run que muda código fica verde
+
+### M3 — Contexto no repositório
+
+- [ ] `.orchestrator/flavor.yaml` no repositório alvo: `extends` (flavor base do motor), `commands` (build, teste de um arquivo) e `requires` (versão do motor que o arquivo espera)
+- [ ] Os comandos do flavor (checks + `commands`) chegam aos prompts do planner e do executor ("Project commands"): o executor passa a saber o que o verify vai cobrar
+- [ ] Segurança do arquivo do repositório: só estende (não libera permissão nem remove proibição do motor; parsers continuam lista fechada); comandos aprovados por máquina antes de rodar, de novo a cada mudança (hash guardado em `~/.orchestrator`); lido da base do run, nunca do worktree; mudança em `.orchestrator/` num run é protegida como teste
+- [ ] Commitar `.orchestrator/` nos repositórios do time; `.git/info/exclude` (não o `.gitignore`) nos repositórios onde o time não adota o Orchestrator
+- [ ] Lições do projeto em `<repo>/.orchestrator/lessons`: candidatas ficam na máquina de quem rodou; aprovar vira mudança no repositório (branch ou PR, nunca commit direto)
+- [ ] Lições de escopo `project` ficam presas ao caminho absoluto do repositório: as propostas em evals (repos novos a cada rodada) nunca valem em outro lugar. Decidir: escopo por remote/nome do repo, ou promover para `flavor` ao aprovar (movido do M2-16; resolvido pelo item acima)
+- [ ] Preferências da máquina (orçamento, modelos, aprovações) separadas do que é do projeto
+- [ ] Promoção de lição para lint, teste ou hook (veio do antigo M3)
+
+### M4 — Outras linguagens
+
+- [ ] Detecção da stack por matriz de pesos (abaixo), em código, só quando o repositório não declara `extends`
+- [ ] Parsers por formato de saída: `junit-xml` (Java, Gradle, pytest, Go), `trx` (.NET), `sarif` (linters e analisadores), mantendo `exit-code` como reserva; cada um pela skill `/new-check-parser`
+- [ ] Flavors base `java-maven` e `dotnet`; Angular como variante do `node` (veio do antigo M3); Gradle e Python depois
+- [ ] Repositório sem flavor: o modelo propõe o `.orchestrator/flavor.yaml` a partir do CI e dos arquivos de build; o código valida (cada comando roda uma vez, o parser entende a saída) e o dev aprova no painel
+- [ ] Fixtures de Java e C# nas evals, quando o JDK e o .NET estiverem instalados
+
+#### Matriz de pesos para detectar a stack
+
+Pesos fixos no código, iguais para todas as stacks (notas comparáveis); a lista de sinais de cada stack é dado no `flavor.yaml` dela (`manifests`, `lockfiles`, `ci_commands`, `extensions`, `test_configs`).
+
+| Sinal | Peso | Por quê | Exemplos |
+|---|---|---|---|
+| Manifesto de build na raiz | 40 | Diz como compilar e testar | `package.json`, `pom.xml`, `build.gradle(.kts)`, `*.sln`/`*.csproj`, `pyproject.toml`, `go.mod` |
+| Comando da stack no CI | 20 | É o que o projeto realmente roda | `npm ci`, `mvn test`, `dotnet test` em `.github/workflows`, `azure-pipelines.yml`, `Jenkinsfile` |
+| Fração dos arquivos fonte | até 20, proporcional | Onde está o código; fraco, porque gerados e vendor distorcem | 90% `.java` = 18 |
+| Lockfile ou wrapper | 15 | Confirma a ferramenta e a variante | `package-lock.json`, `pnpm-lock.yaml`, `mvnw`, `gradlew`, `packages.lock.json` |
+| Configuração de teste | 10 | Define o parser | `vitest.config.*`, `jest.config.*`, surefire no `pom.xml`, referência a xUnit/NUnit |
+
+- Manifesto só em subpasta vale 20 (monorepo).
+- Manifesto e lockfile valem metade quando a linguagem tem menos de 5% dos arquivos fonte (ex.: `package.json` só para o husky num projeto Java).
+- Arquivos contados: só os rastreados pelo git, sem `node_modules`, `vendor`, `dist`, `target`.
+
+| Situação | Decisão |
+|---|---|
+| Nota ≥ 60 e folga ≥ 20 sobre a segunda | Automático |
+| Duas stacks com nota ≥ 60 | Repositório misto: pergunta no painel qual parte o pedido envolve (depois, flavor por pasta) |
+| Nota < 60 ou folga < 20 | Não chuta: o painel mostra a tabela de evidências e pede confirmação; a resposta fica gravada |
+
+| Exemplo | Notas | Resultado |
 |---|---|---|
-| M2 | Painel web (Hono + SSE + React), 5–10 golden tasks, relatório baseline × Orchestrator | [~] (detalhado acima) |
-| M3 | Flavor Angular, promoção de lição para lint/hook, `orc mine` | [ ] |
-| M4 | Shadow mode, revisão de modelos e limiares com dados, flavor não-dev | [ ] |
-| M5 | Flavors em duas camadas (stack × produto) e base de conhecimento por produto (ver "Visão: flavors por stack e por produto" abaixo) | [ ] |
+| API Node (a fixture) | node 40 + 20 + 19 + 15 + 10 = 104 | node, automático |
+| Java com `package.json` do husky | java 40 + 20 + 18 + 15 + 10 = 103; node (40 + 15) × 0,5 = 27,5 | java, automático |
+| .NET | dotnet 40 + 20 + 17 + 15 + 10 = 102 | dotnet, automático |
+| `backend/pom.xml` + `frontend/package.json` | java 20 + 20 + 11 + 10 = 61; node 20 + 20 + 9 + 10 = 59 | misto: pergunta |
 
-Cada milestone é detalhado em atividades pequenas, como o M1 acima, ao fim do anterior.
+- Uma segunda matriz, menor, escolhe a variante dentro da stack (npm/pnpm/yarn pelo lockfile, Maven/Gradle, vitest/jest, xUnit/NUnit), que define comandos e parser.
+- A tabela de evidências fica gravada no run e aparece na aba Contexto.
+- Calibração por testes de tabela com repositórios de exemplo feitos só de arquivos: não precisa de JDK nem .NET.
 
-## Visão: flavors por stack e por produto (M5, não iniciado)
+### M5 — Produto e conhecimento
+
+- [ ] Camada de produto sobre a stack (`extends: node`): base de conhecimento, critérios extras na rubrica do review, golden tasks do domínio, lições com escopo do produto
+- [ ] Base de conhecimento em `.orchestrator/knowledge/` (Markdown, regras de "o que entra e o que não entra" na seção Visão), selecionada por etapa com teto de tokens e visível na aba Contexto
+- [ ] Retro propõe entradas novas ou correções; o dev aprova no painel; `reviewed_at` velho gera alerta
+- [ ] Busca textual local (ex.: SQLite com busca de texto completo) só quando a seleção por regra falhar; embeddings só com medição de ganho
+- [ ] MCP no plugin do flavor de produto só para conhecimento que nasce fora do código ou é compartilhado entre repositórios
+- [ ] Primeiro produto: diaconia, com golden tasks do domínio e A/B com e sem a base
+- [ ] `orc mine` (veio do antigo M3): avaliar se continua fazendo sentido ou vira parte do retro
+
+### M6 — Escala e operação
+
+- [ ] Distribuição do motor como pacote ou plugin versionado, para N pessoas, cada uma com sua máquina e seus repositórios
+- [ ] Shadow mode (veio do antigo M4)
+- [ ] Revisão de modelos e limiares com os dados acumulados (veio do antigo M4)
+- [ ] Flavor não-dev (veio do antigo M4)
+
+## Visão: flavors por stack e por produto (M3 a M6, não iniciado)
 
 Registrado em 2026-12-11. Nada disto está implementado; serve para orientar qualquer mudança em flavor, escopo de lição ou montagem de contexto.
 
@@ -351,6 +430,31 @@ Registrado em 2026-12-11. Nada disto está implementado; serve para orientar qua
 - **Stack** (como compilar, testar, checar): `node`, `java-maven`, `dotnet`... Compartilhada, muda pouco.
 - **Produto** (o que o sistema é): ex. `diaconia`, `ecommerce-construcao`. Herda da stack (`extends: node`) e acrescenta base de conhecimento, critérios próprios na rubrica do review (ex.: dados de assistidos nunca em log; preço e estoque sempre recalculados no servidor), golden tasks do domínio e lições com escopo do produto (resolve a pendência das lições presas ao caminho absoluto).
 - Como um monolito modular: núcleo técnico compartilhado, um contexto delimitado por produto. A checagem de isolamento já garante que só os plugins do flavor do run carregam: conhecimento de um produto nunca entra num run de outro.
+
+### Onde cada coisa mora (escala para N pessoas)
+
+Cenário: várias pessoas com o Orchestrator instalado, cada uma no seu domínio (e-commerce, contabilidade). Se o conhecimento de todos morasse no motor, ele cresceria sem limite.
+
+| Onde | O que guarda | Cresce com |
+|---|---|---|
+| Motor (este repositório) | pipelines, gates, prompts dos agentes, parsers, guards, flavors base de stack | só com novas stacks, que são poucas |
+| Repositório alvo (`.orchestrator/`) | flavor do projeto (`extends`), base de conhecimento, lições do projeto, critérios extras do review, golden tasks do domínio | o próprio projeto |
+| Máquina (`~/.orchestrator`) | orçamento, modelos, runs, worktrees, aprovações de comandos do repositório, lições pessoais | o uso de cada pessoa |
+
+- Commitado no repositório, o contexto é compartilhado: a lição aprendida no run de uma pessoa vale no run de outra, e mudanças na base passam por PR.
+- Produto com vários repositórios (ex.: front e back separados): a camada de produto pode morar num repositório "do produto" referenciado pelos outros. A decidir no M5.
+
+### Onde mora a base de conhecimento (o "RAG")
+
+| Parte | Onde | Por quê |
+|---|---|---|
+| Conteúdo | repositório do produto, `.orchestrator/knowledge/` | fonte da verdade: versionada, revisada por PR, anda com o código, sem infraestrutura |
+| Código de seleção e busca | motor | genérico, igual para todo produto (o mesmo mecanismo das lições) |
+| Índice, se um dia precisar | máquina, `~/.orchestrator` | cache derivado do repositório, refeito a partir do git a qualquer momento |
+
+- Começar sem índice: seleção por caminhos e palavras-chave basta para dezenas de entradas.
+- Depois, busca textual local antes de embeddings: sem serviço externo, resultado reproduzível, e sem mandar o conteúdo do produto a outro fornecedor (a Anthropic não oferece embeddings; pesa com LGPD).
+- Entidade externa só via servidor MCP no plugin do flavor de produto, somente leitura, com o conteúdo tratado como dado; e só quando o conhecimento nasce fora do código (ex.: regras fiscais mantidas pelo contador) ou é compartilhado por vários repositórios.
 
 ### O que entra na base de conhecimento do produto
 
@@ -455,3 +559,4 @@ Um Markdown curto por entrada, versionado no repositório do flavor de produto e
 | 2026-12-11 | M2-16: aba Contexto por etapa (evento `context.assembled`) e página Memória com aprovar/descartar/aposentar lições |
 | 2026-12-11 | M2-17: `orc eval baseline` (sessão única sem harness), testes ocultos e tempo no relatório, 2 golden tasks mais difíceis |
 | 2026-12-11 | Visão M5 registrada: flavors em duas camadas (stack × produto), limitação atual com outras linguagens e regras do que entra ou não na base de conhecimento por produto |
+| 2026-12-11 | Próximos marcos reorganizados: M3 contexto no repositório, M4 outras linguagens (com matriz de pesos para detectar a stack), M5 produto e conhecimento, M6 escala; ordem M3 → M5 → M4 |
