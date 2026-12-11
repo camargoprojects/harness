@@ -1,0 +1,24 @@
+id: node-api-rename-user
+fixture: node-api
+intent: validation
+prompt: >
+  Add PATCH /users/:id to rename a user. Pass the parsed JSON request body to
+  handle as a new optional fourth argument: handle(method, path, deps, body?: unknown).
+  Add updateUserName(id: number, name: string): Promise<User | undefined> to the Db
+  interface; the in-memory database changes the stored user (so GET /users shows
+  the new name) and returns it, or undefined when no user has that id. The id must
+  be a positive integer, otherwise respond 400 with { error: 'invalid id' }; this
+  check comes before the body check. The body must be an object whose name is a
+  string with 1 to 50 characters after trimming, otherwise respond 400 with
+  { error: 'invalid name' }; store the trimmed name. Respond 200 with { user } on
+  success, 404 with { error: 'user not found' } for an unknown id and 500 with
+  { error: 'could not update user' } when the database fails. Other methods on
+  /users/:id stay 404. Add tests.
+acceptance:
+  - PATCH /users/:id with a valid name returns 200 with the renamed user, and GET /users shows the new name
+  - Names are stored trimmed; 50 characters is accepted and 51 is not
+  - Ids that are not positive integers return 400 with { error 'invalid id' }, even when the name is also invalid
+  - Missing, non-object, non-string, blank or over-50-character names return 400 with { error 'invalid name' }
+  - An unknown id returns 404 with { error 'user not found' }; a database failure returns 500 with { error 'could not update user' }
+grader:
+  hidden_tests: [rename-user.test.ts]

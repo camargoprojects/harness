@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
 import type { ExecuteOutput, PlanOutput, ReviewOutput } from '../src/config/schemas.js';
-import { evalReport, runEval, type EvalResult } from '../src/evals/run-eval.js';
+import { evalReport, runBaseline, runEval, type EvalResult } from '../src/evals/run-eval.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { git } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
@@ -238,5 +238,108 @@ describe('orc eval report', () => {
     expect(lines).toContain('x | 0.250 | 1/1 US$ 0.200 | 1/1 US$ 0.100');
     expect(lines).toContain('y | - | 0/1 US$ 0.400 | 1/1 US$ 0.300');
     expect(lines.join('\n')).not.toContain('não commitadas');
+  });
+});
+
+describe('orc eval baseline (one plain session per task, simulated Claude, real grader)', () => {
+  let home: string;
+  let harness: string;
+  let calls: RunnerOptions[];
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'orc-baseline-home-'));
+    harness = makeHarness();
+    calls = [];
+  });
+  afterEach(() => {
+    for (const dir of [home, harness]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Solves the first task and gets the second one wrong, in a single session each.
+  function plainClaude() {
+    return async (options: RunnerOptions): Promise<RunnerResult> => {
+      calls.push(options);
+      const body = calls.length === 1 ? "export const greet = (name) => `Hello, ${name}`;\n" : "export const greet = (name) => `Hi ${name}`;\n";
+      writeFileSync(join(options.cwd, 'src', 'app.js'), body);
+      return {
+        ok: true,
+        subtype: 'success',
+        sessionId: `plain-${calls.length}`,
+        costUsd: 0.4,
+        numTurns: 3,
+        durationMs: 1,
+        text: 'Done.',
+        structuredOutput: undefined,
+        errors: [],
+        usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 0 },
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+      };
+    };
+  }
+
+  // Each call to now() moves the clock 30 seconds, so durations are deterministic.
+  function ticking() {
+    let t = Date.parse('2026-12-11T12:00:00Z');
+    return () => new Date((t += 30_000));
+  }
+
+  const env = (): Env => ({
+    home,
+    harnessRoot: harness,
+    config: ConfigSchema.parse({ notifications: false }),
+    store: new RunStore(join(home, 'runs')),
+    claude: plainClaude(),
+    print: () => {},
+    now: ticking(),
+  });
+
+  it('gives the plain session the request with its acceptance criteria and the developer settings, then grades it', async () => {
+    const results = await runBaseline(env(), { model: 'some-model', budget: 1.5 });
+
+    expect(calls).toHaveLength(2);
+    const first = calls[0]!;
+    expect(first.prompt).toBe('Make greet(name) return "Hello, <name>".\n\nAcceptance criteria:\n- greet greets by name');
+    expect(first).toMatchObject({ model: 'some-model', maxBudgetUsd: 1.5, settingSources: 'user,project,local', permissionMode: 'dontAsk' });
+    expect(first.appendSystemPrompt).toBeUndefined();
+    expect(first.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
+    // Setup ran before the session: the flavor links node_modules.
+    expect(existsSync(join(first.cwd, 'node_modules'))).toBe(true);
+
+    expect(results.map((r) => [r.task, r.passed, r.grade?.passed, r.grade?.hidden])).toEqual([
+      ['a-good', true, true, { passed: 1, total: 1 }],
+      ['b-wrong', false, false, { passed: 0, total: 1 }],
+    ]);
+    expect(results[0]).toMatchObject({ run_id: 'plain-1', run_status: 'success', cost_usd: 0.4, tokens: 150, mode: null, fix_iterations: 0, duration_s: 30 });
+
+    const file = JSON.parse(readFileSync(join(harness, 'evals', 'results', 'baseline', 'some-model.json'), 'utf8')) as { model: string; results: EvalResult[] };
+    expect(file.model).toBe('some-model');
+    expect(file.results.map((r) => r.task)).toEqual(['a-good', 'b-wrong']);
+  });
+
+  it('defaults to the plan model', async () => {
+    const e = env();
+    await runBaseline(e, { tasks: ['a-good'] });
+    expect(calls[0]!.model).toBe(e.config.models.plan);
+  });
+
+  it('puts the plain sessions next to the latest harness commit in the report', async () => {
+    await runBaseline(env(), { model: 'some-model' });
+    await runEval({ ...env(), claude: fakeClaude(), now: () => new Date('2026-12-11T13:00:00Z') }, { mode: 'standard' });
+
+    const report = evalReport(harness, []);
+    const sha = git(harness, ['rev-parse', '--short', 'HEAD']);
+    expect(report).toContain('Harness × LLM aberta');
+    expect(report).toContain('LLM aberta some-model | 2 | 1 (50%) | 50% | 0.400 | 30s');
+    expect(report).toContain(`harness ${sha} | 2 | 1 (50%) | 50% | 0.300 | 0s`);
+    expect(report).toContain('a-good | 1/1 · ocultos 100% · US$ 0.400 · 30s | 1/1 · ocultos 100% · US$ 0.300 · 0s');
+  });
+
+  it('shows the plain sessions alone when the harness has no results yet', async () => {
+    await runBaseline(env(), { tasks: ['a-good'], model: 'some-model' });
+    const report = evalReport(harness, []);
+    expect(report.startsWith('Harness × LLM aberta')).toBe(true);
+    expect(report).toContain('LLM aberta some-model | 1 | 1 (100%) | 100%');
   });
 });

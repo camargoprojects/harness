@@ -1,0 +1,23 @@
+id: node-api-paginate
+fixture: node-api
+intent: feature
+prompt: >
+  Add pagination to GET /users through the query string: handle receives the path
+  with its query (e.g. handle('GET', '/users?limit=2&offset=4', deps)). When limit
+  or offset is present, respond 200 with { users, total }: the users sorted by id
+  ascending, skipping offset users and returning at most limit, and total with the
+  number of users before paging. limit defaults to 20 and must be an integer from
+  1 to 100; offset defaults to 0 and must be an integer of 0 or more. A value that
+  is not such an integer, an empty value or a parameter given twice returns 400
+  with { error: 'invalid pagination' }. Unknown query parameters are ignored, and
+  without limit and offset GET /users responds exactly as today. A query never
+  makes an unknown path match a route (still 404), and a database failure still
+  returns 500 with { error: 'could not list users' }. Add tests.
+acceptance:
+  - GET /users?limit=N&offset=M returns 200 with { users, total }, users sorted by id and paged
+  - limit defaults to 20 and offset to 0 when only the other one is given
+  - Out-of-range, non-integer, empty or repeated limit/offset values return 400 with { error 'invalid pagination' }
+  - Without limit and offset GET /users responds as before; unknown parameters are ignored
+  - Unknown paths with a query return 404; a database failure returns 500 with { error 'could not list users' }
+grader:
+  hidden_tests: [paginate.test.ts]

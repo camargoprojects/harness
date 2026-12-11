@@ -308,6 +308,21 @@ Pedido do usuário: ver o harness funcionando por dentro (o que cada etapa leu d
 - [ ] Contadores `helpful`/`harmful` das lições: hoje nada os atualiza (só `loaded`); decidir como medir (ex.: o review não repete o achado que originou a lição)
 - [ ] Origem da lição com o achado (ex.: R-04): o retro ainda não grava qual achado gerou a lição, só o run
 
+### M2-17 — Harness × LLM aberta (mesmas tarefas, mesmo grader)
+
+Pergunta: com as mesmas tarefas, o harness é mais rápido e mais certeiro que uma sessão comum do Claude Code?
+
+- [x] Grader mede a fração de asserções escondidas que passaram (`grade.hidden`), além do aprovado/reprovado
+- [x] `orc eval` grava o tempo de parede de cada run (`duration_s`: do pedido ao código pronto, setup incluído, grader excluído)
+- [x] `orc eval baseline [--tasks] [--model] [--budget]`: cada tarefa numa sessão única do `claude -p` com as configurações do próprio dev (`user,project,local`), o pedido + critérios de aceite como prompt, mesmas ferramentas do executor, teto de custo, memória automática desligada; modelo padrão = o do plan. Exceção consciente ao invariante 6: não passa por `callClaude` nem pelo checklist de isolamento, porque a "LLM aberta" é justamente a sessão sem harness. Resultados em `evals/results/baseline/<modelo>.json`
+- [x] `orc eval report` ganha a seção "Harness × LLM aberta": por lado (cada modelo da baseline e o último commit do harness) aprovadas, testes ocultos, US$ médio e tempo médio, e a mesma coisa por tarefa
+- [x] 2 golden tasks mais difíceis: `node-api-paginate` (query string, validação de limites, ordenação, parâmetro repetido) e `node-api-rename-user` (PATCH com id + body, precedência de erros, limite de 50 caracteres)
+- [x] Rodada paga (2026-12-11, código do M2-17 sobre `7cef37c`, sem gitleaks, 8 tarefas × 2, as duas em paralelo; `evals/results/7cef37c.json` e `evals/results/baseline/claude-opus-5-5.json`): **LLM aberta (Opus 5.5, sessão única) 16/16, 100% dos testes ocultos, US$ 0,266 e 34 s por tarefa; harness 14/16, US$ 0,122**. As 2 reprovações do harness (runs 0014 `rename-user` e 0016 `user-by-id`) foram o Mac suspendendo no meio do execute (transcrição: "Your computer went to sleep mid-response"; o gate estourou os 15 min); a LLM aberta já tinha terminado. **Sem essas 2: harness 14/14, US$ 0,125 (−53%) e 48 s (+40%) por tarefa.** Nas tarefas simples, 22–33 s contra 14–19 s; nas difíceis, 55–92 s contra 42–62 s. Nestas tarefas a acurácia não separa os lados: o ganho do harness é custo (executor barato), o preço é tempo. Gasto: US$ 6,20 (4,25 + 1,95)
+- [ ] Runs longos não sobrevivem à suspensão do Mac: segurar a suspensão enquanto houver run ativo (ex.: `caffeinate -i -w <pid>` no macOS) e mostrar no painel quando um gate parou por isso
+- [x] `rename-user` e `user-by-id` refeitas no harness com `caffeinate -i` (runs 0017 e 0018): ambas aprovadas, 100% dos testes ocultos, US$ 0,39. **Fechado: 16/16 contra 16/16; harness US$ 0,134 (−50%) e 50 s (+47%) por tarefa**. As runs 0014 e 0016 continuam no arquivo de resultados
+- [ ] Tarefas onde a acurácia possa separar os lados: repositório maior, mudanças em vários módulos, requisitos ambíguos
+- [ ] Evals e baseline no painel (ver M2-14)
+
 ## M2 a M4 (resumo)
 
 | Milestone | Objetivo | Status |
@@ -347,3 +362,4 @@ Cada milestone é detalhado em atividades pequenas, como o M1 acima, ao fim do a
 | 2026-12-11 | M2-15 fatia 1: `orc ask` + plugin `orchestrator` (pedido em linguagem natural no chat), review de mudanças não commitadas, `POST /api/intent`; decisões D1–D25 movidas para `~/.claude/plans/orchestrator-decisions.md` |
 | 2026-12-11 | Painel com caixa única e cartão "Entendi"; run real 0015 pelo chat (revisão de mudanças não commitadas); faxina do roadmap e próximos passos combinados |
 | 2026-12-11 | M2-16: aba Contexto por etapa (evento `context.assembled`) e página Memória com aprovar/descartar/aposentar lições |
+| 2026-12-11 | M2-17: `orc eval baseline` (sessão única sem harness), testes ocultos e tempo no relatório, 2 golden tasks mais difíceis |

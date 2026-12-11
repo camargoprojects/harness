@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
@@ -61,6 +62,9 @@ export interface GradeCheck {
 export interface Grade {
   passed: boolean;
   checks: GradeCheck[];
+  // Hidden tests that passed, out of all of them: a finer accuracy than pass/fail. Null without hidden tests
+  // or when vitest produced no report (e.g. the code does not compile).
+  hidden: { passed: number; total: number } | null;
 }
 
 const GRADER_DIR = join('test', '__grader__');
@@ -72,10 +76,34 @@ async function vitest(repo: string): Promise<{ ok: boolean; output: string }> {
   return { ok: out.exitCode === 0, output: tail(`${out.stdout}\n${out.stderr}`) };
 }
 
+interface VitestReport {
+  testResults?: { name?: string; assertionResults?: { status?: string; fullName?: string }[] }[];
+}
+
+// The suite run with the JSON reporter (vitest 5 writes it only to a file): exit status plus per-test results.
+async function vitestWithReport(repo: string): Promise<{ ok: boolean; output: string; report: VitestReport | null }> {
+  const dir = mkdtempSync(join(tmpdir(), 'orc-grade-'));
+  const file = join(dir, 'report.json');
+  try {
+    const out = await runCommandIn(repo, ['npx', '--no-install', 'vitest', 'run', '--reporter=json', `--outputFile=${file}`], TIMEOUT_MS);
+    const report = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as VitestReport) : null;
+    const failed = (report?.testResults ?? []).flatMap((r) => (r.assertionResults ?? []).filter((a) => a.status === 'failed').map((a) => `failed: ${a.fullName ?? ''}`));
+    return { ok: out.exitCode === 0, output: tail([...failed, out.stdout, out.stderr].join('\n')), report };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function hiddenScore(report: VitestReport | null): Grade['hidden'] {
+  const results = (report?.testResults ?? []).filter((r) => (r.name ?? '').includes(`${GRADER_DIR}/`)).flatMap((r) => r.assertionResults ?? []);
+  return results.length ? { passed: results.filter((a) => a.status === 'passed').length, total: results.length } : null;
+}
+
 // Grades the repo as the run left it. Needs the repo's dependencies installed (the run's setup does it).
 // Leaves the repo as it found it: hidden tests are removed and mutated files restored.
 export async function gradeTask(root: string, task: Task, repo: string): Promise<Grade> {
   const checks: GradeCheck[] = [];
+  let hidden: Grade['hidden'] = null;
   const graderDir = join(repo, GRADER_DIR);
   rmSync(graderDir, { recursive: true, force: true });
   try {
@@ -86,7 +114,8 @@ export async function gradeTask(root: string, task: Task, repo: string): Promise
       }
     }
     // One run covers the repo's own tests and the hidden ones: the task must not break what worked.
-    const suite = await vitest(repo);
+    const suite = await vitestWithReport(repo);
+    if (task.grader.hidden_tests.length > 0) hidden = hiddenScore(suite.report);
     checks.push({ name: task.grader.hidden_tests.length > 0 ? 'tests + hidden tests' : 'tests', passed: suite.ok, detail: suite.ok ? '' : suite.output });
   } finally {
     rmSync(graderDir, { recursive: true, force: true });
@@ -108,5 +137,5 @@ export async function gradeTask(root: string, task: Task, repo: string): Promise
       writeFileSync(path, original);
     }
   }
-  return { passed: checks.every((check) => check.passed), checks };
+  return { passed: checks.every((check) => check.passed), checks, hidden };
 }

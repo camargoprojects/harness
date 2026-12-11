@@ -22,7 +22,7 @@ import {
 import type { Run } from '../config/schemas.js';
 import { PIPELINES, proposeRequest, type PipelineId } from './intent.js';
 import { DEFAULT_PORT, startServer } from '../server/index.js';
-import { evalReport, runEval } from '../evals/run-eval.js';
+import { evalReport, runBaseline, runEval } from '../evals/run-eval.js';
 import { approveLesson, listLessons, retireLesson, type Lesson } from '../lessons/lessons.js';
 import { formatReport, runChecks, runCommand, type RunCommand } from './doctor.js';
 
@@ -300,6 +300,16 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
     .action(async (opts: { tasks?: string[]; mode?: Run['mode']; budget?: number }) => {
       const results = await runEval(env(), opts);
       deps.print(`${results.filter((r) => r.passed).length}/${results.length} tarefas aprovadas. Veja \`orc eval report\`.`);
+    });
+  evals
+    .command('baseline')
+    .description('Run golden tasks in one plain Claude Code session each, with your own settings, to compare with the harness (spends Claude quota)')
+    .option('--tasks <ids...>', 'only these tasks (default: all in evals/tasks)')
+    .option('--model <id>', 'model for the session (default: the plan model)')
+    .option('--budget <usd>', 'budget per session in USD', parseFloat)
+    .action(async (opts: { tasks?: string[]; model?: string; budget?: number }) => {
+      const results = await runBaseline(env(), opts);
+      deps.print(`${results.filter((r) => r.passed).length}/${results.length} tarefas aprovadas sem o harness. Veja \`orc eval report\`.`);
     });
   evals
     .command('report')
