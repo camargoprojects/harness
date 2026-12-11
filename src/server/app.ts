@@ -18,9 +18,18 @@ import {
 } from '../cli/commands.js';
 import { proposeRequest } from '../cli/intent.js';
 import { RequestSchema, type Run } from '../config/schemas.js';
+import { approveLesson, listLessons, retireLesson, type Lesson, type LessonMeta } from '../lessons/lessons.js';
 import { loadPipeline } from '../maestro/pipeline.js';
 import { branchDiff, worktreeDiff } from '../maestro/workspace.js';
 import { costSummary } from './costs.js';
+
+// A lesson as the panel's memory page shows it; origin is the run whose retro proposed it.
+export interface LessonView {
+  id: string;
+  meta: LessonMeta;
+  body: string;
+  origin: { run_id: string; title: string | null } | null;
+}
 
 export interface ServerDeps {
   env: Env;
@@ -35,6 +44,7 @@ export interface ServerDeps {
 }
 
 const RUN_ID = /^\d+$/;
+const LESSON_ID = /^[A-Za-z0-9][\w-]*$/;
 const FILE_NAME = /^[A-Za-z0-9][\w.-]*$/;
 const PIPELINE_ID = /^[a-z][a-z-]*$/;
 const TERMINAL: Run['status'][] = ['succeeded', 'failed', 'aborted'];
@@ -55,6 +65,9 @@ const IntentSchema = z.object({
   pipeline: z.enum(['feature', 'plan-only', 'review-only']).optional(),
 });
 const NoteSchema = z.object({ note: z.string().optional() });
+const Patterns = z.array(z.string().trim().min(1).max(200)).max(20).default([]);
+const ApproveLessonSchema = z.object({ globs: Patterns, keywords: Patterns });
+const RetireLessonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 const GuideSchema = z.object({ text: z.string().trim().min(1) });
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -197,6 +210,51 @@ export function createApp(deps: ServerDeps): Hono {
         await stream.sleep(deps.pollMs ?? 500);
       }
     });
+  });
+
+  const lessonView = (lesson: Lesson): LessonView => {
+    const runId = lesson.meta.evidence.runs[0];
+    const known = runId && RUN_ID.test(runId) && existsSync(join(env.home, 'runs', runId, 'run.json'));
+    return {
+      id: lesson.id,
+      meta: lesson.meta,
+      body: lesson.body,
+      origin: known ? { run_id: runId, title: env.store.load(runId).task ?? promptOf(runId)?.split('\n')[0] ?? null } : null,
+    };
+  };
+  const lessonId = (c: Context) => {
+    const id = c.req.param('id') ?? '';
+    return LESSON_ID.test(id) ? id : undefined;
+  };
+
+  app.get('/api/lessons', (c) =>
+    c.json((['candidate', 'active', 'retired'] as const).flatMap((status) => listLessons(env.home, status).map(lessonView))),
+  );
+
+  app.post('/api/lessons/:id/approve', async (c) => {
+    const id = lessonId(c);
+    if (!id) return c.json({ error: 'lesson not found' }, 404);
+    const input = await body(c, ApproveLessonSchema);
+    if (input instanceof Response) return input;
+    // No pattern means the lesson applies to every session of its gates.
+    const when = input.globs.length || input.keywords.length ? input : undefined;
+    try {
+      return c.json(lessonView(approveLesson(env.home, id, when)));
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  app.post('/api/lessons/:id/retire', async (c) => {
+    const id = lessonId(c);
+    if (!id) return c.json({ error: 'lesson not found' }, 404);
+    const input = await body(c, RetireLessonSchema);
+    if (input instanceof Response) return input;
+    try {
+      return c.json(lessonView(retireLesson(env.home, id, input.reason)));
+    } catch (error) {
+      return fail(c, error);
+    }
   });
 
   app.get('/api/info', (c) => c.json({ repo: deps.defaultRepo ?? null }));

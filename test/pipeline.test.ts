@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clean, createRun, draft, drive, guide, resume, type Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
 import type { ExecuteOutput, PlanOutput, ReviewOutput } from '../src/config/schemas.js';
+import type { ContextReport } from '../src/gates/llm.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { git } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
@@ -632,6 +633,60 @@ describe('pipeline end to end (simulated Claude, real git and checks)', () => {
     expect(final.gates.execute?.context_tokens).toBe(1250);
     expect(final.gates.review?.context_tokens).toBe(1250);
     expect(final.gates.fix?.context_tokens).toBeUndefined();
+  });
+
+  it('records what each session was given: repo instructions, lessons and why, prompt sections, isolation', async () => {
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Demo\nHandlers never throw.\n');
+    writeFileSync(join(repo, 'AGENTS.md'), '# Agents\n');
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: repo });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'docs'], { cwd: repo });
+    const dir = join(home, 'lessons', 'active');
+    mkdirSync(dir, { recursive: true });
+    const meta = (title: string, gates: string, globs: string) =>
+      `---\ntitle: ${title}\nscope: flavor:testflavor\ngates: [${gates}]\napplies_when: { globs: [${globs}], keywords: [] }\nstatus: active\nevidence: { runs: ["0001"] }\ncounters: { loaded: 0, helpful: 0, harmful: 0 }\ncreated: 2026-12-01\n---\n**Rule:** ${title} rule.\n`;
+    writeFileSync(join(dir, 'l1.md'), meta('Match', 'execute', "'src/**'"));
+    writeFileSync(join(dir, 'l2.md'), meta('NoMatch', 'execute', "'**/*.sql'"));
+    writeFileSync(join(dir, 'l3.md'), meta('ReviewOnly', 'review', "'src/**'"));
+    const e = env({
+      planner: () => ({ output: plan }),
+      executor: (o, n) => (write(o, n === 1 ? BAD : GOOD), { output: done() }),
+      reviewer: () => ({ output: passReview }),
+    });
+    const final = await drive(e, createRun(e, { prompt: 'Add health endpoint', repo, mode: 'standard' }).run_id);
+
+    expect(final.status).toBe('succeeded');
+    const reports = e.store.readEvents(final.run_id).filter((ev) => ev.type === 'context.assembled');
+    expect(reports.map((ev) => [ev.gate, ev.data.agent, ev.data.resumed])).toEqual([
+      ['plan', 'planner', false],
+      ['execute', 'executor', false],
+      ['fix', 'executor', true],
+      ['review', 'reviewer', false],
+      ['retro', 'retro', false],
+    ]);
+    const exec = reports[1]!.data as unknown as ContextReport;
+    expect(exec.call).toBe(1);
+    expect(exec.context_tokens).toBe(1250);
+    expect(exec.instructions.map((f) => [f.path, f.status])).toEqual([
+      ['CLAUDE.md', 'loaded'],
+      ['AGENTS.md', 'not_imported'],
+    ]);
+    expect(exec.lessons.map((l) => [l.id, l.decision])).toEqual([
+      ['l1', 'loaded'],
+      ['l2', 'no_match'],
+      ['l3', 'other_gate'],
+    ]);
+    expect(exec.parts.lessons).toBeGreaterThan(0);
+    expect(exec.parts.instructions).toBe(Math.ceil('# Demo\nHandlers never throw.\n'.length / 4));
+    expect(exec.files).toContain('src/health.js');
+    expect(exec.isolation).toMatchObject({ checked: true, plugins: ['orchestrator-core', 'flavor-test'], violations: [] });
+    const fix = reports[2]!.data as unknown as ContextReport;
+    expect(fix).toMatchObject({ context_tokens: null, instructions: [], lessons: [] });
+    const review = reports[3]!.data as unknown as ContextReport;
+    expect(review.lessons.map((l) => [l.id, l.decision])).toEqual([
+      ['l1', 'other_gate'],
+      ['l2', 'other_gate'],
+      ['l3', 'loaded'],
+    ]);
   });
 
   it('notifies when a run finishes or pauses, in the configured language, unless disabled', async () => {

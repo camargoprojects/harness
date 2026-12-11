@@ -97,5 +97,7 @@ interactive sessions), new behavior has a test, and `npm run schemas` was run if
 - Vitest 5's JSON reporter only writes to a file: the flavor passes `--outputFile={report}`.
 - `exactOptionalPropertyTypes` is on: spread optional fields (`...(x ? { x } : {})`),
   never assign `undefined`.
+- Claude Code ignores a repo's `CLAUDE.md` and `.claude/rules` when the session's cwd is under its own temp folder
+  (`/private/tmp/claude-<uid>/`, e.g. a scratchpad). Put `ORCHESTRATOR_HOME` and test repos elsewhere for real runs.
 - Path-specific rules live in `.claude/rules/`; procedures in `.claude/skills/` (`/new-gate`,
   `/new-check-parser`, `/close-issue`).

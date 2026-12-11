@@ -12,6 +12,9 @@ import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, min
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
 import { INTENT_OPTIONS, proposalCard } from '../ui/src/lib/intent.js';
 import { gatePath, parseRoute } from '../ui/src/lib/route.js';
+import { composition, contextLine, instructionNote, lessonReason, runContexts } from '../ui/src/lib/context.js';
+import { lessonParts, scopeLabel, splitPatterns } from '../ui/src/lib/lessons.js';
+import type { ContextReport } from '../src/gates/llm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const pipeline = (id: string) => parsePipeline(readFileSync(join(root, 'pipelines', `${id}.yaml`), 'utf8'));
@@ -282,5 +285,79 @@ describe('new request card (M2-15)', () => {
     expect(feature.footnote).toContain('worktree');
     expect(proposalCard({ ...base, pipeline: 'plan-only', target: null }).runLabel).toBe('Planejar');
     expect(INTENT_OPTIONS.map((o) => o.id)).toEqual(['review-only', 'feature', 'plan-only']);
+  });
+});
+
+describe('context and memory views (M2-16)', () => {
+  const report = (over: Partial<ContextReport> = {}): ContextReport => ({
+    call: 1,
+    agent: 'executor',
+    model: 'claude-haiku-5-5',
+    resumed: false,
+    context_tokens: 10000,
+    parts: { agent: 1400, instructions: 200, lessons: 800, prompt: 1600 },
+    instructions: [
+      { path: 'CLAUDE.md', status: 'loaded', tokens: 165, paths: [], matched: null },
+      { path: 'AGENTS.md', status: 'not_imported', tokens: 40, paths: [], matched: null },
+      { path: '.claude/rules/api.md', status: 'matched', tokens: 30, paths: ['src/routes/**'], matched: 'src/routes/users.ts' },
+    ],
+    lessons: [
+      { id: 'l1', title: 'Wrap body reads', decision: 'loaded', globs: [{ glob: 'src/**', file: 'src/server.ts' }], keywords: ['body'] },
+      { id: 'l2', title: 'Lint locally', decision: 'no_match', globs: [], keywords: [] },
+    ],
+    sections: ['Plan', 'Subtask S1'],
+    files: ['src/server.ts'],
+    isolation: { checked: true, plugins: ['orchestrator-core'], mcp_servers: [], skills: [], tools: ['Read'], violations: [] },
+    ...over,
+  });
+
+  it('splits the measured first-turn context into estimated parts, the rest being Claude Code itself', () => {
+    expect(composition(report()).map((p) => [p.key, p.tokens, p.pct])).toEqual([
+      ['agent', 1400, 14],
+      ['instructions', 200, 2],
+      ['lessons', 800, 8],
+      ['prompt', 1600, 16],
+      ['claude', 6000, 60],
+    ]);
+    // Estimates above the measured total never give a negative remainder.
+    expect(composition(report({ context_tokens: 1000 })).at(-1)).toMatchObject({ key: 'claude', tokens: 0 });
+  });
+
+  it('explains instruction files and lesson decisions in pt-BR, and sums a session up in one line', () => {
+    const [claude, agents, rule] = report().instructions;
+    expect(instructionNote(claude!)).toBe('165 tokens · carregado no início da sessão');
+    expect(instructionNote(agents!)).toContain('nenhum CLAUDE.md o importa');
+    expect(instructionNote(rule!)).toBe('30 tokens · entra quando a sessão ler src/routes/users.ts (paths: src/routes/**)');
+    expect(lessonReason(report().lessons[0]!)).toBe('casou: arquivo src/server.ts (src/**) e a palavra “body”');
+    expect(lessonReason(report().lessons[1]!)).toBe('nenhum arquivo ou palavra casou');
+    expect(contextLine(report())).toBe('contexto: CLAUDE.md · 1 lição · 10.000 tokens');
+    expect(contextLine(report({ resumed: true }))).toBe('contexto: sessão retomada (continua a conversa anterior)');
+  });
+
+  it('reads sessions from context.assembled events and shows them in the gate block of the feed', () => {
+    const data = report() as unknown as Record<string, unknown>;
+    const events = [
+      event(1, 'gate.started', {}, 'execute'),
+      event(2, 'lesson.loaded', { lessons: ['l1'] }, 'execute'),
+      event(3, 'context.assembled', data, 'execute'),
+      event(4, 'gate.completed', { status: 'succeeded' }, 'execute'),
+    ];
+    expect(runContexts(events).map((c) => [c.seq, c.gate, c.agent])).toEqual([[3, 'execute', 'executor']]);
+    const [block] = activity(events) as GateBlock[];
+    expect(block!.contexts).toEqual([{ seq: 3, text: 'contexto: CLAUDE.md · 1 lição · 10.000 tokens' }]);
+    expect(block!.notes).toEqual([]);
+  });
+
+  it('parses lesson bodies, pattern inputs, scopes and the memory route', () => {
+    expect(lessonParts('**Rule:** Wrap reads.\n**Why:** It crashed\non abort.\n**Example:** try { }')).toEqual({
+      rule: 'Wrap reads.',
+      why: 'It crashed\non abort.',
+      example: 'try { }',
+    });
+    expect(lessonParts('Plain text lesson.')).toEqual({ rule: 'Plain text lesson.', why: '', example: '' });
+    expect(splitPatterns(' src/**, test/*.ts ,,\nbody ')).toEqual(['src/**', 'test/*.ts', 'body']);
+    expect(scopeLabel('project', '/Users/x/demo-repo')).toBe('projeto demo-repo');
+    expect(scopeLabel('flavor:node', undefined)).toBe('flavor node');
+    expect(parseRoute('/memory')).toEqual({ view: 'memory' });
   });
 });

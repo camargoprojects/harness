@@ -7,6 +7,7 @@ import { parseRoute, runPath, type Route } from './lib/route';
 import { ApprovalsView } from './views/ApprovalsView';
 import { CostsView } from './views/CostsView';
 import { GateView } from './views/GateView';
+import { MemoryView } from './views/MemoryView';
 import { RunView } from './views/RunView';
 import { RunsView } from './views/RunsView';
 
@@ -26,6 +27,8 @@ function NavItem({ to, active, children }: { to: string; active: boolean; childr
 function Sidebar({ route }: { route: Route }) {
   const { data: runs } = usePolling(api.runs, 3000, []);
   const { data: costs } = usePolling(api.costs, 15000, []);
+  const { data: lessons } = usePolling(api.lessons, 15000, []);
+  const candidates = lessons?.filter((l) => l.meta.status === 'candidate').length ?? 0;
   const theme = useTheme();
   const waiting = runs?.filter(needsYou).length ?? 0;
   const selected = route.view === 'run' || route.view === 'gate' ? route.id : undefined;
@@ -45,6 +48,14 @@ function Sidebar({ route }: { route: Route }) {
         </NavItem>
         <NavItem to="/costs" active={route.view === 'costs'}>
           Custos
+        </NavItem>
+        <NavItem to="/memory" active={route.view === 'memory'}>
+          Memória
+          {candidates > 0 && (
+            <span title="lições esperando aprovação" className="rounded-full bg-accent-strong px-1.5 text-[11px] font-semibold text-white">
+              {candidates}
+            </span>
+          )}
         </NavItem>
       </div>
       <div className="px-4 pt-2 pb-1.5 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">Runs</div>
@@ -98,6 +109,7 @@ export function App() {
         {route.view === 'gate' && <GateView id={route.id} gate={route.gate} />}
         {route.view === 'approvals' && <ApprovalsView />}
         {route.view === 'costs' && <CostsView />}
+        {route.view === 'memory' && <MemoryView />}
         {route.view === 'not_found' && <p className="p-6 text-fg-subtle">Página não encontrada.</p>}
       </main>
     </div>

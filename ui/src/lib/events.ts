@@ -1,4 +1,6 @@
 import type { OrcEvent } from '../../../src/config/schemas.js';
+import type { ContextReport } from '../../../src/gates/llm.js';
+import { contextLine } from './context.js';
 
 const str = (value: unknown) => (typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value));
 
@@ -41,6 +43,8 @@ function describe(event: OrcEvent): string {
       return `lição proposta: ${str(d.title)}`;
     case 'lesson.loaded':
       return `lições carregadas: ${(d.lessons as string[] | undefined)?.join(', ') ?? ''}`;
+    case 'context.assembled':
+      return contextLine(d as unknown as ContextReport);
   }
 }
 

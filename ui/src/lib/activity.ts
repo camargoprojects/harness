@@ -13,6 +13,8 @@ export interface GateBlock {
   // Cost of this execution only (cost.updated carries the gate's running total).
   costUsd: number;
   tools: { seq: number; at: string; text: string; tool: string }[];
+  // context.assembled lines of this execution (one per Claude session), shown as links to the Contexto tab.
+  contexts: { seq: number; text: string }[];
   notes: { seq: number; text: string; tone: 'neutral' | 'good' | 'bad' | 'waiting' }[];
 }
 
@@ -46,6 +48,7 @@ export function activity(events: OrcEvent[], root?: string): ActivityItem[] {
         startedAt: e.at,
         costUsd: 0,
         tools: [],
+        contexts: [],
         notes: [],
       };
       items.push(open);
@@ -72,7 +75,11 @@ export function activity(events: OrcEvent[], root?: string): ActivityItem[] {
         costSoFar.set(block.gate, total);
         break;
       }
+      case 'context.assembled':
+        block.contexts.push({ seq: e.seq, text: describeEvent(e, root) });
+        break;
       case 'tool.result':
+      case 'lesson.loaded':
         break;
       default:
         block.notes.push({ seq: e.seq, text: describeEvent(e, root), tone: NOTE_TONE[e.type] ?? 'neutral' });

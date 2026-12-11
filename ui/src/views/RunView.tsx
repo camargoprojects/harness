@@ -8,6 +8,7 @@ import { mergeEvents } from '../lib/events';
 import { RESULT_LABEL, STATUS_LABEL, money, runTone, shortModel } from '../lib/format';
 import { gatePath } from '../lib/route';
 import { ChecksPanel, PlanPanel, ReviewPanel } from './ArtifactPanels';
+import { ContextPanel } from './ContextPanel';
 import { DiffPanel } from './DiffPanel';
 import { GraphPanel } from './GraphPanel';
 import { RunFlow } from './RunFlow';
@@ -25,7 +26,7 @@ export function useRunEvents(id: string): OrcEvent[] {
 const time = (iso: string) => iso.slice(11, 19);
 const TOOLS_SHOWN = 6;
 
-function GateEntry({ block, run }: { block: GateBlock; run: RunState }) {
+function GateEntry({ block, run, onContext }: { block: GateBlock; run: RunState; onContext: (seq: number) => void }) {
   const [open, setOpen] = useState(false);
   const state = run.gates[block.gate as keyof typeof run.gates];
   const running = !block.endedAt;
@@ -50,6 +51,11 @@ function GateEntry({ block, run }: { block: GateBlock; run: RunState }) {
             {running ? 'rodando...' : failed ? 'falhou' : result}
           </span>
         </div>
+        {block.contexts.map((c) => (
+          <button key={c.seq} onClick={() => onContext(c.seq)} className="block text-left text-[12px] text-fg-muted hover:text-accent">
+            {c.text}
+          </button>
+        ))}
         {block.notes.map((n) => (
           <p key={n.seq} className={`text-[12px] ${{ neutral: 'text-fg-muted', good: 'text-good', bad: 'text-bad', waiting: 'text-warn' }[n.tone]}`}>
             {n.text}
@@ -74,7 +80,7 @@ function GateEntry({ block, run }: { block: GateBlock; run: RunState }) {
   );
 }
 
-type Tab = 'diff' | 'graph' | 'checks' | 'plan' | 'review';
+type Tab = 'diff' | 'graph' | 'checks' | 'plan' | 'review' | 'context';
 
 export function RunView({ id }: { id: string }) {
   const { data, error, reload } = usePolling(() => api.run(id), 2000, [id]);
@@ -85,6 +91,11 @@ export function RunView({ id }: { id: string }) {
   const choose = (t: Tab) => {
     localStorage.setItem('orc.tab', t);
     setTab(t);
+  };
+  const [contextSeq, setContextSeq] = useState<number>();
+  const openContext = (seq: number) => {
+    setContextSeq(seq);
+    choose('context');
   };
 
   if (error && !data) return <div className="p-6"><ErrorNote message={error} /></div>;
@@ -115,7 +126,7 @@ export function RunView({ id }: { id: string }) {
           {prompt && <p className="rounded-xl border border-line bg-surface px-4 py-3 whitespace-pre-wrap text-fg-muted">{prompt}</p>}
           {items.map((item) =>
             item.kind === 'gate' ? (
-              <GateEntry key={item.key} block={item} run={run} />
+              <GateEntry key={item.key} block={item} run={run} onContext={openContext} />
             ) : (
               <div key={item.key} className="flex gap-3 text-[12px] text-fg-subtle">
                 <span className="w-16 shrink-0 font-mono">{time(item.at)}</span>
@@ -141,6 +152,7 @@ export function RunView({ id }: { id: string }) {
             { id: 'checks', label: 'Checks' },
             { id: 'plan', label: 'Plano' },
             { id: 'review', label: 'Review' },
+            { id: 'context', label: 'Contexto' },
           ]}
         />
         <div className="min-h-0 flex-1">
@@ -149,6 +161,7 @@ export function RunView({ id }: { id: string }) {
           {tab === 'checks' && <ChecksPanel id={id} artifacts={artifacts} />}
           {tab === 'plan' && <PlanPanel id={id} artifacts={artifacts} />}
           {tab === 'review' && <ReviewPanel id={id} artifacts={artifacts} />}
+          {tab === 'context' && <ContextPanel events={events} selected={contextSeq} onSelect={setContextSeq} />}
         </div>
       </section>
     </div>

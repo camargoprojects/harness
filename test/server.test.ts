@@ -10,7 +10,7 @@ import type { PlanOutput, Run } from '../src/config/schemas.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { branchDiff, commitAll } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
-import { createApp } from '../src/server/app.js';
+import { createApp, type LessonView } from '../src/server/app.js';
 import { costSummary } from '../src/server/costs.js';
 import { makeRepo, testAuthor } from './helpers/git-repo.js';
 
@@ -253,6 +253,36 @@ describe('panel server', () => {
     const app = appWith();
     expect(((await (await call(app, '/api/pipelines/feature')).json()) as { start: string }).start).toBe('intake');
     expect((await call(app, '/api/pipelines/..%2Fpackage')).status).toBe(404);
+  });
+
+  it('lists lessons with their origin run, and approves or retires them from the panel', async () => {
+    const run = createRun(env, { prompt: 'Add POST /users', repo, pipeline: 'plan-only' });
+    const dir = join(home, 'lessons', 'candidates');
+    mkdirSync(dir, { recursive: true });
+    const lesson = (title: string) =>
+      `---\ntitle: ${title}\nscope: project\nrepo: ${JSON.stringify(repo)}\ngates: [execute, review]\nstatus: candidate\nevidence: { runs: ["${run.run_id}"] }\ncounters: { loaded: 0, helpful: 0, harmful: 0 }\ncreated: 2026-12-11\n---\n**Rule:** Wrap body reads.\n**Why:** It crashed.\n`;
+    writeFileSync(join(dir, `${run.run_id}-1-wrap.md`), lesson('Wrap body reads'));
+    writeFileSync(join(dir, `${run.run_id}-2-noise.md`), lesson('Too specific'));
+    const app = appWith();
+
+    expect((await app.request(`http://${HOST}/api/lessons`, { headers: { host: HOST } })).status).toBe(401);
+    const list = (await (await call(app, '/api/lessons')).json()) as LessonView[];
+    expect(list.map((l) => [l.id, l.meta.status, l.origin])).toEqual([
+      [`${run.run_id}-1-wrap`, 'candidate', { run_id: run.run_id, title: 'Add POST /users' }],
+      [`${run.run_id}-2-noise`, 'candidate', { run_id: run.run_id, title: 'Add POST /users' }],
+    ]);
+
+    expect((await post(app, `/api/lessons/${run.run_id}-1-wrap/approve`, { globs: [''] })).status).toBe(400);
+    expect((await post(app, '/api/lessons/..%2F..%2Fx/approve', {})).status).toBe(404);
+    expect((await post(app, '/api/lessons/missing/approve', {})).status).toBe(409);
+    const approved = (await (await post(app, `/api/lessons/${run.run_id}-1-wrap/approve`, { globs: ['src/**'], keywords: ['body'] })).json()) as LessonView;
+    expect(approved.meta).toMatchObject({ status: 'active', applies_when: { globs: ['src/**'], keywords: ['body'] } });
+
+    expect((await post(app, `/api/lessons/${run.run_id}-2-noise/retire`, { reason: '' })).status).toBe(400);
+    const retired = (await (await post(app, `/api/lessons/${run.run_id}-2-noise/retire`, { reason: 'descartada no painel' })).json()) as LessonView;
+    expect(retired.meta).toMatchObject({ status: 'retired', retired_reason: 'descartada no painel' });
+    const after = (await (await call(app, '/api/lessons')).json()) as LessonView[];
+    expect(after.map((l) => l.meta.status)).toEqual(['active', 'retired']);
   });
 });
 

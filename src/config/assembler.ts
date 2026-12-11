@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
+import { parse } from 'yaml';
 import type { InitInfo, RunnerOptions } from '../runner/gate-runner.js';
 import type { LlmGate, OrchestratorConfig } from './config.js';
 import type { Flavor } from './flavor.js';
@@ -62,6 +63,7 @@ export interface IsolationExpectation {
 
 export interface AssembledGate {
   options: RunnerOptions;
+  agent: GateProfile['agent'];
   model: string;
   budgetUsd: number;
   expected: IsolationExpectation;
@@ -75,6 +77,60 @@ export interface AssemblerContext {
 }
 
 export class BudgetExhaustedError extends Error {}
+
+// loaded: in the session from the start. matched/not_matched: a path-scoped rule that Claude Code loads when
+// the session reads a matching file. not_imported: AGENTS.md exists but no CLAUDE.md imports it (@AGENTS.md).
+export interface InstructionFile {
+  path: string;
+  status: 'loaded' | 'matched' | 'not_matched' | 'not_imported';
+  tokens: number;
+  paths: string[];
+  matched: string | null;
+}
+
+const MEMORY_FILES = ['CLAUDE.md', join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'];
+
+function ruleFiles(dir: string, prefix: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) =>
+      entry.isDirectory()
+        ? ruleFiles(join(dir, entry.name), `${prefix}${entry.name}/`)
+        : entry.name.endsWith('.md')
+          ? [`${prefix}${entry.name}`]
+          : [],
+    );
+}
+
+function rulePaths(text: string): string[] {
+  const front = /^---\n([\s\S]*?)\n---/.exec(text);
+  if (!front) return [];
+  const paths = (parse(front[1]!) as { paths?: unknown } | null)?.paths;
+  if (typeof paths === 'string') return [paths];
+  return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string') : [];
+}
+
+// The repository's own instruction files a gate session gets from Claude Code (setting sources project,local).
+export function repoInstructions(cwd: string, files: string[]): InstructionFile[] {
+  const tokens = (text: string) => Math.ceil(text.length / 4);
+  const read = (path: string) => readFileSync(join(cwd, path), 'utf8');
+  const memory = MEMORY_FILES.filter((p) => existsSync(join(cwd, p))).map((path) => ({ path, text: read(path) }));
+  const result: InstructionFile[] = memory.map(({ path, text }) => ({ path, status: 'loaded', tokens: tokens(text), paths: [], matched: null }));
+  if (existsSync(join(cwd, 'AGENTS.md'))) {
+    const imported = memory.some(({ text }) => /(^|\s)@AGENTS\.md\b/.test(text));
+    result.push({ path: 'AGENTS.md', status: imported ? 'loaded' : 'not_imported', tokens: tokens(read('AGENTS.md')), paths: [], matched: null });
+  }
+  for (const rel of ruleFiles(join(cwd, '.claude', 'rules'), '')) {
+    const path = `.claude/rules/${rel}`;
+    const text = read(path);
+    const paths = rulePaths(text);
+    const matched = files.find((f) => paths.some((p) => matchesGlob(f, p))) ?? null;
+    const status = !paths.length ? 'loaded' : matched ? 'matched' : 'not_matched';
+    result.push({ path, status, tokens: tokens(text), paths, matched });
+  }
+  return result;
+}
 
 export function agentPrompt(harnessRoot: string, agent: string): string {
   const text = readFileSync(join(harnessRoot, 'plugins', 'orchestrator-core', 'agents', `${agent}.md`), 'utf8');
@@ -144,6 +200,7 @@ export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGa
 
   return {
     options,
+    agent: profile.agent,
     model,
     budgetUsd,
     expected: {

@@ -105,14 +105,51 @@ function inScope(meta: LessonMeta, q: SelectionQuery): boolean {
   return meta.scope === `flavor:${q.flavorId}`;
 }
 
+export interface LessonMatch {
+  globs: { glob: string; file: string }[];
+  keywords: string[];
+}
+
+function matches(meta: LessonMeta, q: SelectionQuery): LessonMatch {
+  const when = meta.applies_when;
+  const text = q.text.toLowerCase();
+  const globs = (when?.globs ?? []).flatMap((glob) => {
+    const file = q.files.find((f) => matchesGlob(f, glob));
+    return file ? [{ glob, file }] : [];
+  });
+  return { globs, keywords: (when?.keywords ?? []).filter((k) => text.includes(k.toLowerCase())) };
+}
+
 // Lessons with applies_when must match a file or a keyword; ones without it always apply.
 function matchScore(meta: LessonMeta, q: SelectionQuery): number | undefined {
   const when = meta.applies_when;
   if (!when || (!when.globs.length && !when.keywords.length)) return 0;
-  const text = q.text.toLowerCase();
-  const globHits = when.globs.filter((g) => q.files.some((f) => matchesGlob(f, g))).length;
-  const keywordHits = when.keywords.filter((k) => text.includes(k.toLowerCase())).length;
-  return globHits + keywordHits > 0 ? 2 * globHits + keywordHits : undefined;
+  const m = matches(meta, q);
+  return m.globs.length + m.keywords.length > 0 ? 2 * m.globs.length + m.keywords.length : undefined;
+}
+
+export type LessonDecision = 'loaded' | 'other_gate' | 'no_match' | 'over_cap';
+export interface LessonExplanation extends LessonMatch {
+  id: string;
+  title: string;
+  decision: LessonDecision;
+}
+
+// Why each active lesson in scope was or was not given to a gate (shown in the panel's context view).
+export function explainSelection(lessons: Lesson[], q: SelectionQuery, selected: Lesson[]): LessonExplanation[] {
+  const chosen = new Set(selected.map((l) => l.id));
+  return lessons
+    .filter((l) => l.meta.status === 'active' && inScope(l.meta, q))
+    .map((l) => {
+      const decision: LessonDecision = chosen.has(l.id)
+        ? 'loaded'
+        : !l.meta.gates.includes(q.gate as LessonMeta['gates'][number])
+          ? 'other_gate'
+          : matchScore(l.meta, q) === undefined
+            ? 'no_match'
+            : 'over_cap';
+      return { id: l.id, title: l.meta.title, decision, ...matches(l.meta, q) };
+    });
 }
 
 export function selectLessons(lessons: Lesson[], q: SelectionQuery, max = MAX_LESSONS, maxTokens = MAX_LESSON_TOKENS): Lesson[] {

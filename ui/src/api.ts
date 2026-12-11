@@ -1,6 +1,7 @@
 import type { PipelineId, Proposal } from '../../src/cli/intent.js';
 import type { GateId, OrcEvent, ReviewTarget, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
+import type { LessonView } from '../../src/server/app.js';
 import type { CostSummary } from '../../src/server/costs.js';
 
 export type RunView = Run & { active: boolean };
@@ -59,6 +60,11 @@ export const api = {
   pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
   info: () => request<{ repo: string | null }>('/api/info'),
   costs: () => request<CostSummary>('/api/costs'),
+  lessons: () => request<LessonView[]>('/api/lessons'),
+  approveLesson: (id: string, body: { globs: string[]; keywords: string[] }) =>
+    request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(body) }),
+  retireLesson: (id: string, reason: string) =>
+    request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/retire`, { method: 'POST', body: JSON.stringify({ reason }) }),
   intent: (body: { prompt: string; pipeline?: PipelineId }) => request<Proposal>('/api/intent', { method: 'POST', body: JSON.stringify(body) }),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>
@@ -72,7 +78,7 @@ export function subscribeEvents(id: string, onEvent: (event: OrcEvent) => void):
   const types: OrcEvent['type'][] = [
     'run.created', 'mode.decided', 'model.escalated', 'gate.started', 'tool.called', 'tool.result', 'cost.updated',
     'artifact.written', 'approval.requested', 'approval.resolved', 'escalation.raised', 'gate.completed',
-    'delivery.completed', 'lesson.proposed', 'lesson.loaded',
+    'delivery.completed', 'lesson.proposed', 'lesson.loaded', 'context.assembled',
   ];
   for (const type of types) source.addEventListener(type, handler);
   return () => source.close();

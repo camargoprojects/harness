@@ -6,6 +6,7 @@ import type { Run } from '../src/config/schemas.js';
 import { lessonMarkdown } from '../src/gates/retro.js';
 import {
   approveLesson,
+  explainSelection,
   lessonsSection,
   listLessons,
   markLoaded,
@@ -127,5 +128,26 @@ describe('lesson lifecycle', () => {
     expect(existsSync(retired.path)).toBe(true);
     expect(readLesson(retired.path).meta).toMatchObject({ status: 'retired', retired_reason: 'rejected: too specific' });
     expect(() => approveLesson(home, id)).toThrow('not found');
+  });
+});
+
+describe('explainSelection', () => {
+  it('says why each active lesson in scope was or was not given to the gate', () => {
+    const lessons = [
+      lesson('glob', { applies_when: { globs: ['src/**'], keywords: ['debounce'] } }),
+      lesson('always'),
+      lesson('review-only', { gates: ['review'] }),
+      lesson('sql', { applies_when: { globs: ['**/*.sql'], keywords: [] } }),
+      lesson('other-flavor', { scope: 'flavor:python' }),
+    ];
+    const selected = selectLessons(lessons, query, 1);
+    const explained = explainSelection(lessons, query, selected);
+    expect(explained.map((l) => [l.id, l.decision])).toEqual([
+      ['glob', 'loaded'],
+      ['always', 'over_cap'],
+      ['review-only', 'other_gate'],
+      ['sql', 'no_match'],
+    ]);
+    expect(explained[0]).toMatchObject({ globs: [{ glob: 'src/**', file: 'src/a.test.ts' }], keywords: ['debounce'] });
   });
 });

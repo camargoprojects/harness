@@ -274,6 +274,7 @@ export const EventTypeSchema = z.enum([
   'delivery.completed',
   'lesson.proposed',
   'lesson.loaded',
+  'context.assembled',
 ]);
 
 export const EventSchema = z.object({

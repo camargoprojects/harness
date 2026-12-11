@@ -287,10 +287,23 @@ Hoje boa parte do harness só é alcançável por `orc <comando>`. Meta: o dev i
 - [x] Revisão de mudanças não commitadas: o review-only olha commits da branch + não commitado + arquivos novos juntos (`target: worktree`, do merge-base até o disco), sem tocar no índice; "Nada para revisar" só quando não há nenhum dos dois
 - [x] Painel com caixa única: o pedido em texto vira o cartão "Entendi" (tipo trocável num clique, alvo, arquivos/linhas, etapas, "Rodar revisão"); modo só em "Avançado" para implementação. Mockup aprovado (board "Novo pedido em linguagem natural")
 - [ ] Painel sempre disponível sem `orc serve` manual (iniciado pelo plugin ao abrir o Claude Code ou por um LaunchAgent do macOS), com o repositório escolhido na própria tela
-- [ ] Ações que hoje só existem no CLI levadas ao painel: lições (aprovar/aposentar), retomar, limpar worktrees, evals e baseline
+- [~] Ações que hoje só existem no CLI levadas ao painel: lições (aprovar/descartar/aposentar) feitas na página Memória (M2-16); faltam retomar, limpar worktrees, evals e baseline
 - [ ] `orc doctor` como checklist no painel (o que falta instalar e como resolver), em vez de saída de terminal
 - [~] Instalação em um passo: `.claude-plugin/marketplace.json` na raiz; marketplace de caminho local carrega o plugin no lugar, então a skill acha o motor em `${CLAUDE_PLUGIN_ROOT}/../../dist`. Instalar em escopo de usuário (em escopo de projeto o plugin entraria nas sessões de gate e a checagem de isolamento falharia). Falta o build automático na primeira vez
 - [ ] Notificação do macOS abre direto a aprovação no painel
+
+### M2-16 — Ver o contexto de cada etapa e a memória de aprendizado
+Pedido do usuário: ver o harness funcionando por dentro (o que cada etapa leu do repositório, quais lições carregou e por quê). Mockups aprovados (boards "Run · aba Contexto" e "Memória de aprendizado").
+
+- [x] Evento `context.assembled` por sessão de Claude (em `callClaude`): agente, modelo, sessão nova ou retomada, tokens do primeiro turno, partes estimadas (agente, instruções do repo, lições, pedido), instruções do repo (`CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` só quando importado com `@AGENTS.md`, `.claude/rules` com `paths` casados contra os arquivos do plano), cada lição ativa no escopo com a decisão (`loaded`/`other_gate`/`no_match`/`over_cap`) e o que casou, seções do pedido, arquivos da tarefa e o que a sessão de fato carregou (plugins, MCP, ferramentas, violações)
+- [x] Aba Contexto no run: chips por etapa e por sessão, barra de composição do contexto inicial, instruções do repo, lições carregadas e não carregadas com o motivo, entradas, isolamento; cada etapa da atividade ganha a linha "contexto: CLAUDE.md · 1 lição · 12.448 tokens", que abre a aba
+- [x] Página Memória (`/memory`, contador de candidatas na barra lateral): candidatas, ativas e aposentadas, com regra, porquê, exemplo e run de origem; aprovar (com globs e palavras opcionais), descartar e aposentar (`GET /api/lessons`, `POST /api/lessons/:id/approve|retire`, Zod e id validado)
+- [x] Prova de ponta a ponta (2026-12-11, claude 2.1.341): sondas de US$ 0,0004 a 0,0012 com as flags das etapas confirmam que a sessão lê `CLAUDE.md` e regras sem `paths`, e não lê `AGENTS.md` sem import. Pelo painel: lição "Wrap request body reads" aprovada com `src/**` + "body"; run 0002 (pedido digitado na caixa única, "Rodar") carregou a lição em plan, execute e review (contador `loaded: 3`) e o `CLAUDE.md` em todas as etapas; o executor envolveu a leitura do body em try/catch com 400/500, review aprovado com 2 achados minor. US$ 0,203. No run 0013, sem a lição, o mesmo ponto foi achado major (R-04). Uma amostra só: indica, não prova, efeito da lição
+- [ ] Lições de escopo `project` ficam presas ao caminho absoluto do repositório: as propostas em evals (repos novos a cada rodada) nunca valem em outro lugar. Decidir: escopo por remote/nome do repo, ou promover para `flavor` ao aprovar
+- [ ] Contador de candidatas na barra lateral demora até 15 s para atualizar depois de aprovar (recarregar junto com a página)
+- [ ] Reavaliar as evals do M2-11: rodaram com a home dentro de `/private/tmp/claude-501` (pasta temporária do Claude Code), onde as sessões não leem o `CLAUDE.md` do repo; os números são de runs sem as instruções do projeto
+- [ ] Contadores `helpful`/`harmful` das lições: hoje nada os atualiza (só `loaded`); decidir como medir (ex.: o review não repete o achado que originou a lição)
+- [ ] Origem da lição com o achado (ex.: R-04): o retro ainda não grava qual achado gerou a lição, só o run
 
 ## M2 a M4 (resumo)
 
@@ -330,3 +343,4 @@ Cada milestone é detalhado em atividades pequenas, como o M1 acima, ao fim do a
 | 2026-12-10 | Princípio de produto registrado (sem comandos: painel ou linguagem natural); M2-15 aberto |
 | 2026-12-11 | M2-15 fatia 1: `orc ask` + plugin `orchestrator` (pedido em linguagem natural no chat), review de mudanças não commitadas, `POST /api/intent`; decisões D1–D25 movidas para `~/.claude/plans/orchestrator-decisions.md` |
 | 2026-12-11 | Painel com caixa única e cartão "Entendi"; run real 0015 pelo chat (revisão de mudanças não commitadas); faxina do roadmap e próximos passos combinados |
+| 2026-12-11 | M2-16: aba Contexto por etapa (evento `context.assembled`) e página Memória com aprovar/descartar/aposentar lições |

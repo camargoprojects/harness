@@ -4,6 +4,7 @@ export type Route =
   | { view: 'gate'; id: string; gate: string }
   | { view: 'approvals' }
   | { view: 'costs' }
+  | { view: 'memory' }
   | { view: 'not_found' };
 
 export function parseRoute(path: string): Route {
@@ -11,6 +12,7 @@ export function parseRoute(path: string): Route {
   if (parts.length === 0) return { view: 'runs' };
   if (parts.length === 1 && parts[0] === 'approvals') return { view: 'approvals' };
   if (parts.length === 1 && parts[0] === 'costs') return { view: 'costs' };
+  if (parts.length === 1 && parts[0] === 'memory') return { view: 'memory' };
   if (parts[0] === 'runs' && parts[1] && /^\d+$/.test(parts[1])) {
     if (parts.length === 2) return { view: 'run', id: parts[1] };
     if (parts.length === 4 && parts[2] === 'gates' && parts[3]) return { view: 'gate', id: parts[1], gate: parts[3] };

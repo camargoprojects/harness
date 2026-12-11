@@ -1,11 +1,19 @@
-import type { AssemblerContext, GateSpec } from '../config/assembler.js';
-import { assembleGate, isolationViolations } from '../config/assembler.js';
+import type { AssemblerContext, GateSpec, InstructionFile } from '../config/assembler.js';
+import { assembleGate, isolationViolations, repoInstructions } from '../config/assembler.js';
 import type { LlmGate } from '../config/config.js';
 import { PlanOutputSchema, type Tokens } from '../config/schemas.js';
-import { listLessons, lessonsSection, markLoaded, selectLessons } from '../lessons/lessons.js';
+import {
+  estimateTokens,
+  explainSelection,
+  listLessons,
+  lessonsSection,
+  markLoaded,
+  selectLessons,
+  type LessonExplanation,
+} from '../lessons/lessons.js';
 import { addTokens } from '../maestro/engine.js';
 import type { GateContext } from '../maestro/engine.js';
-import { parseInit, type RunnerOptions, type RunnerResult, type StreamMessage } from '../runner/gate-runner.js';
+import { parseInit, type InitInfo, type RunnerOptions, type RunnerResult, type StreamMessage } from '../runner/gate-runner.js';
 
 export type ClaudeFn = (options: RunnerOptions) => Promise<RunnerResult>;
 
@@ -21,27 +29,51 @@ export interface GateDeps extends AssemblerContext {
 function planFiles(ctx: GateContext): string[] {
   try {
     const plan = PlanOutputSchema.parse(ctx.store.readArtifact(ctx.run.run_id, 'plan.json'));
-    return plan.subtasks.flatMap((s) => [...s.files_to_change, ...s.context_files.map((f) => f.split(':')[0]!)]);
+    return [...new Set(plan.subtasks.flatMap((s) => [...s.files_to_change, ...s.context_files.map((f) => f.split(':')[0]!)]))];
   } catch {
     return [];
   }
 }
 
+interface PreparedPrompt {
+  prompt: string;
+  files: string[];
+  lessons: LessonExplanation[];
+  lessonTokens: number;
+}
+
 // Appends the selected lessons to a fresh session's prompt (never to a resumed one: it already has them).
-function withLessons(ctx: GateContext, deps: GateDeps, spec: { gate: LlmGate; prompt: string; resume?: string; files?: string[] }): string {
-  if (!deps.home || spec.resume) return spec.prompt;
-  const lessons = selectLessons([...listLessons(deps.home, 'active')], {
-    gate: spec.gate,
-    flavorId: deps.flavor.id,
-    repo: ctx.run.repo,
-    files: spec.files ?? planFiles(ctx),
-    text: spec.prompt,
-  });
-  if (!lessons.length) return spec.prompt;
+function withLessons(ctx: GateContext, deps: GateDeps, spec: { gate: LlmGate; prompt: string; resume?: string; files?: string[] }): PreparedPrompt {
+  const files = spec.files ?? planFiles(ctx);
+  if (!deps.home || spec.resume) return { prompt: spec.prompt, files, lessons: [], lessonTokens: 0 };
+  const active = listLessons(deps.home, 'active');
+  const query = { gate: spec.gate, flavorId: deps.flavor.id, repo: ctx.run.repo, files, text: spec.prompt };
+  const lessons = selectLessons(active, query);
+  const explained = explainSelection(active, query, lessons);
+  if (!lessons.length) return { prompt: spec.prompt, files, lessons: explained, lessonTokens: 0 };
   markLoaded(lessons);
   ctx.store.appendEvent(ctx.run.run_id, 'lesson.loaded', { lessons: lessons.map((l) => l.id) }, ctx.gate);
-  return `${spec.prompt}\n\n${lessonsSection(lessons)}`;
+  const section = lessonsSection(lessons);
+  return { prompt: `${spec.prompt}\n\n${section}`, files, lessons: explained, lessonTokens: estimateTokens(section) };
 }
+
+// What one session was given, recorded as a context.assembled event so the panel can show it.
+// Token parts are estimates (~4 characters per token); context_tokens is what the first turn actually used.
+export interface ContextReport {
+  call: number;
+  agent: string;
+  model: string;
+  resumed: boolean;
+  context_tokens: number | null;
+  parts: { agent: number; instructions: number; lessons: number; prompt: number };
+  instructions: InstructionFile[];
+  lessons: LessonExplanation[];
+  sections: string[];
+  files: string[];
+  isolation: { checked: boolean; plugins: string[]; mcp_servers: string[]; skills: string[]; tools: string[]; violations: string[] };
+}
+
+const promptSections = (prompt: string) => [...prompt.matchAll(/^#{2,3} (.+)$/gm)].map((m) => m[1]!.trim());
 
 export interface LlmCall {
   result: RunnerResult;
@@ -100,10 +132,12 @@ export async function callClaude(
   const gateCap = (deps.config.budget.gate_usd[spec.gate] ?? deps.config.budget.run_usd) - (spec.gateSpentUsd ?? 0);
   const gateSpec = { ...spec };
   delete gateSpec.files;
+  const prepared = withLessons(ctx, deps, spec);
   const assembled = assembleGate(
-    { ...gateSpec, prompt: withLessons(ctx, deps, spec), cwd: run.worktree, remainingBudgetUsd: Math.min(runRemaining, gateCap) },
+    { ...gateSpec, prompt: prepared.prompt, cwd: run.worktree, remainingBudgetUsd: Math.min(runRemaining, gateCap) },
     deps,
   );
+  const instructions = spec.resume ? [] : repoInstructions(run.worktree, prepared.files);
 
   const controller = new AbortController();
   if (deps.signal?.aborted) controller.abort();
@@ -111,10 +145,11 @@ export async function callClaude(
   let violations: string[] = [];
   let contextTokens: number | undefined;
   let advisorCalls = 0;
+  let init: InitInfo | undefined;
 
   const onMessage = (message: StreamMessage) => {
     if (message.type === 'system' && message.subtype === 'init') {
-      const init = parseInit(message);
+      init = parseInit(message);
       violations = isolationViolations(init, assembled.expected);
       // Without the tool the session would run to the end and return no structured output.
       if (spec.jsonSchema && !init.tools.includes('StructuredOutput')) {
@@ -136,6 +171,33 @@ export async function callClaude(
   };
 
   const result = await deps.claude({ ...assembled.options, signal: controller.signal, onMessage });
+  const previous = store.readEvents(run.run_id).filter((e) => e.type === 'context.assembled' && e.gate === ctx.gate).length;
+  const report: ContextReport = {
+    call: previous + 1,
+    agent: assembled.agent,
+    model: assembled.model,
+    resumed: !!spec.resume,
+    context_tokens: spec.resume ? null : (contextTokens ?? null),
+    parts: {
+      agent: estimateTokens(assembled.options.appendSystemPrompt ?? ''),
+      instructions: instructions.filter((f) => f.status === 'loaded').reduce((sum, f) => sum + f.tokens, 0),
+      lessons: prepared.lessonTokens,
+      prompt: estimateTokens(spec.prompt),
+    },
+    instructions,
+    lessons: prepared.lessons,
+    sections: promptSections(spec.prompt),
+    files: prepared.files,
+    isolation: {
+      checked: !!init,
+      plugins: init?.plugins ?? [],
+      mcp_servers: init?.mcpServers ?? [],
+      skills: init?.skills ?? [],
+      tools: init?.tools ?? [],
+      violations,
+    },
+  };
+  store.appendEvent(run.run_id, 'context.assembled', { ...report }, ctx.gate);
   if (violations.length) {
     const hint = violations.some((v) => v.startsWith('unexpected plugin: cc-plugin-'))
       ? ' (a Claude Code built-in plugin: if it is harmless, add it to disabled_builtin_plugins in config.yaml)'

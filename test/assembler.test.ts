@@ -10,6 +10,7 @@ import {
   assembleGate,
   gateBudget,
   isolationViolations,
+  repoInstructions,
   personalSkillNames,
   type AssemblerContext,
 } from '../src/config/assembler.js';
@@ -232,5 +233,49 @@ describe('developer plugin (natural-language entry)', () => {
       'unexpected plugin: orchestrator',
       'skill from unexpected plugin: orchestrator:harness',
     ]);
+  });
+});
+
+describe('repoInstructions', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const repoWith = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'orc-instr-'));
+    dirs.push(dir);
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(dir, path, '..'), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    return dir;
+  };
+
+  it('lists CLAUDE.md, AGENTS.md and path-scoped rules with whether the session gets them', () => {
+    const dir = repoWith({
+      'CLAUDE.md': '# Project\n'.repeat(10),
+      'AGENTS.md': '# Agents\n',
+      '.claude/rules/api.md': '---\npaths:\n  - "src/routes/**"\n---\n# API rules\n',
+      '.claude/rules/db.md': '---\npaths: "src/db/**"\n---\n# DB\n',
+      '.claude/rules/style/general.md': '# Always\n',
+    });
+    const files = repoInstructions(dir, ['src/routes/users.ts', 'test/users.test.ts']);
+    expect(files.map(({ path, status, paths, matched }) => ({ path, status, paths, matched }))).toEqual([
+      { path: 'CLAUDE.md', status: 'loaded', paths: [], matched: null },
+      { path: 'AGENTS.md', status: 'not_imported', paths: [], matched: null },
+      { path: '.claude/rules/api.md', status: 'matched', paths: ['src/routes/**'], matched: 'src/routes/users.ts' },
+      { path: '.claude/rules/db.md', status: 'not_matched', paths: ['src/db/**'], matched: null },
+      { path: '.claude/rules/style/general.md', status: 'loaded', paths: [], matched: null },
+    ]);
+    expect(files[0]!.tokens).toBe(25);
+  });
+
+  it('counts AGENTS.md as loaded when a CLAUDE.md imports it, and returns nothing for a bare repo', () => {
+    const dir = repoWith({ 'CLAUDE.md': 'See @AGENTS.md\n', 'AGENTS.md': '# Agents\n' });
+    expect(repoInstructions(dir, []).map((f) => [f.path, f.status])).toEqual([
+      ['CLAUDE.md', 'loaded'],
+      ['AGENTS.md', 'loaded'],
+    ]);
+    expect(repoInstructions(repoWith({ 'README.md': 'x' }), [])).toEqual([]);
   });
 });
