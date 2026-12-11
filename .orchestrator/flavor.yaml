@@ -1,0 +1,16 @@
+# The harness developing itself: the engine's node flavor plus the panel's own typecheck,
+# which the root tsconfig does not cover.
+extends: node
+commands:
+  build: [npm, run, build]
+  test: [npx, vitest, run]
+  test_file: [npx, vitest, run, "{file}"]
+  lint_file: [npx, eslint, "{file}"]
+checks:
+  - id: ui-types
+    run: [npx, tsc, --noEmit, -p, ui/tsconfig.json, --pretty, "false"]
+    parser: tsc
+permissions:
+  deny:
+    - Edit(schemas/**)
+    - Edit(dist/**)
