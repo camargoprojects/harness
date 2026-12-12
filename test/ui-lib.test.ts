@@ -22,6 +22,7 @@ import {
   MAX_KNOWLEDGE_TOKENS,
   baseOrigin,
   defaultEdges,
+  knowledgeSummary,
   mapLayout,
   requestKnowledge,
   stageLoad,
@@ -600,5 +601,43 @@ describe('knowledge map', () => {
       { id: 'style', x: 20, y: 650 },
       { id: 'security', x: 220, y: 650 },
     ]);
+  });
+
+  it('summarizes the links as default bases when they match the defaults', () => {
+    expect(knowledgeSummary({ ref: 'abc', problems: [], bases: [] }, [])).toBe('');
+    expect(knowledgeSummary(catalog, defaultEdges(catalog))).toBe('2 bases no padrão');
+    expect(knowledgeSummary(catalog, [...defaultEdges(catalog)].reverse())).toBe('2 bases no padrão');
+    const onlyArch = { ...catalog, bases: [catalog.bases[0]!] };
+    expect(knowledgeSummary(onlyArch, defaultEdges(onlyArch))).toBe('1 base no padrão');
+    expect(knowledgeSummary({ ...catalog, bases: [catalog.bases[2]!] }, [])).toBe('nenhuma base ligada');
+  });
+
+  it('summarizes the links that differ from the defaults', () => {
+    const edges = defaultEdges(catalog).filter((e) => e.base !== 'style');
+    expect(knowledgeSummary(catalog, [...edges, sec])).toBe('2 bases ligadas · 1 adicionada · 1 desligada');
+    expect(knowledgeSummary(catalog, [])).toBe('0 bases ligadas · 2 desligadas');
+    expect(knowledgeSummary(catalog, [{ base: 'arch', gate: 'plan' }])).toBe('1 base ligada · 1 alterada · 1 desligada');
+  });
+
+  it('counts added, changed and off bases in the same summary, with plurals', () => {
+    const mixed: KnowledgeCatalog = {
+      ref: 'abc',
+      problems: [],
+      bases: [
+        ...catalog.bases,
+        { id: 'tests', title: 'Testes', owner: 'time', reviewed_at: '2026-12-01', default: false, gates: ['review'], entries: 1, tokens: 100 },
+        { id: 'docs', title: 'Docs', owner: 'time', reviewed_at: '2026-12-01', default: false, gates: ['plan'], entries: 1, tokens: 100 },
+      ],
+    };
+    const edges = [
+      { base: 'arch', gate: 'plan' },
+      { base: 'security', gate: 'review' },
+      { base: 'docs', gate: 'plan' },
+    ] as const;
+    expect(knowledgeSummary(mixed, [...edges])).toBe('3 bases ligadas · 2 adicionadas · 1 alterada · 1 desligada');
+    expect(knowledgeSummary(mixed, [...edges].reverse())).toBe('3 bases ligadas · 2 adicionadas · 1 alterada · 1 desligada');
+    expect(knowledgeSummary(mixed, [{ base: 'tests', gate: 'review' }, ...defaultEdges(catalog)])).toBe(
+      '3 bases ligadas · 1 adicionada',
+    );
   });
 });
