@@ -10,3 +10,7 @@ paths:
 - Express cross-field rules with `.refine`/`.superRefine` and a message that tells the model what to fix.
 - Adding a field to `RunSchema`: keep old `run.json` files loadable (default or optional), since runs resume across versions.
 - Update the matching fixture in `test/fixtures/artifacts/` when a schema changes.
+
+## Map
+
+- Generated JSON Schemas without drift (f158167, `src/config/schemas.ts`) → `schemas/*.schema.json` equal the output of `npm run schemas` → `test/schemas.test.ts`

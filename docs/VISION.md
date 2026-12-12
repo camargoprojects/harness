@@ -2,9 +2,106 @@
 
 O trabalho a fazer está nas issues e milestones do GitHub (`camargoprojects/harness`). Este arquivo guarda o desenho que orienta essas issues. As decisões D1–D25 e o porquê de cada uma estão em `~/.claude/plans/orchestrator-decisions.md`.
 
+## O harness como cérebro
+
+Aprovado em 2026-12-12. A maior parte ainda não está implementada: o trabalho está nos milestones C1 a C4 (épico #55). Onde uma seção mais abaixo divergir desta, vale esta.
+
+O dev trabalha em dois lugares só: o chat do Claude Code aberto no repositório do harness e o painel. O harness interpreta qualquer pedido, como o Claude Code faz, e manda as ordens para os repositórios alvo. O modelo junta o desenho de fluxo do dev com o kiln, o harness que o dev usa no trabalho: três zonas separadas, a base de conhecimento nunca no repositório alvo e o arquivo de instruções do agente em cinco blocos.
+
+### Três lugares
+
+| Lugar | O que guarda |
+|---|---|
+| A. Repositório do harness (privado, o cérebro) | Motor, painel, pipelines, agentes, skills do cockpit, regras de review e docs. Mais as pastas `flavors/` e `products/`, abaixo. |
+| B. Máquina (`~/.orchestrator`) | `config.yaml` (orçamento, modelos); `repos.yaml` (remoto, caminho local e apelidos); aprovações de comandos; runs, eventos e worktrees; lições candidatas e lições "só desta máquina"; o índice, quando existir. |
+| C. Repositório alvo | Só o `.orchestrator/flavor.yaml` commitado: stack via `extends`, comandos, checks extras, globs protegidos e denies. Nada de base, lição, run ou produto: quem sabe a que produto o repositório pertence é o harness. |
+
+Pastas do lugar A:
+
+- `flavors/<stack>/`: comandos, rubrica, base de conhecimento e lições da stack.
+- `products/<produto>/`:
+  - `product.yaml`, com nome, apelidos e repositórios pelo remoto;
+  - `knowledge/`, a base do produto;
+  - critérios extras da rubrica;
+  - golden tasks do domínio;
+  - `lessons/`.
+- `products/harness/`: o próprio harness tratado como produto, com as decisões D1–D25 como ADRs.
+
+### Cockpit: uma entrada para qualquer pedido
+
+- Duas entradas com as mesmas regras: o chat do Claude Code no repositório do harness e uma conversa no painel. As duas usam a mesma skill e o mesmo bloco de orquestração do `CLAUDE.md`; no painel, o cockpit roda pelo runner, com orçamento por mensagem.
+- Quem interpreta o pedido é o modelo, não uma regex. O modelo propõe; o código confere.
+- O cockpit nunca escreve num repositório registrado: um hook PreToolUse bloqueia a edição nesses caminhos. O código de um repositório alvo só muda por run, e quem commita é o Maestro.
+- Toda pergunta ao dev, do cockpit ou de um run parado, vem com 2 ou 3 opções em botão; o texto livre fica recolhido.
+
+| Pedido | Exemplo | O que acontece | Gasta |
+|---|---|---|---|
+| Executar | "mude o endpoint de cadastro no repo da diaconia node"; "faça a issue 12 do diaconia node" | Resolve o repositório, mostra o resumo com os botões Executar / Só planejar e roda `feature` ou `plan-only` | Run, com orçamento |
+| Revisar | "revise a branch X do diaconia angular" | Resolve o repositório e o alvo e roda `review-only` | Run |
+| Dúvida sobre um repositório | "como funciona o cadastro no diaconia node?" | O cockpit lê o código, só leitura, e responde com `arquivo:linha` | Só a conversa |
+| Dúvida sobre o harness ou a base | "qual a próxima issue do harness?"; "o que a base da diaconia diz sobre doação?" | Consulta issues, docs e `products/*/knowledge` | Só a conversa |
+| Ambíguo (cabe em mais de uma linha acima) | "dá uma olhada no cadastro do diaconia node" | Pergunta com 2 ou 3 botões | Nada |
+
+O código confere quatro coisas antes de um run: o repositório está registrado, há evidência dele (abaixo), o pipeline é válido e há orçamento. Pergunta nunca cria run.
+
+### Repositório alvo: só com evidência
+
+- O repositório só é considerado claro com evidência que o código confere:
+  - o nome ou um apelido do repositório aparece no pedido;
+  - o pedido traz um caminho, um link ou o remoto;
+  - é continuação: o pedido foi feito na tela de um run ou cita um run do mesmo repositório.
+- Sem evidência, o harness pergunta "Em qual repositório devo fazer essa alteração?", com botões (o provável primeiro) e "Outro". Se o pedido cita um produto com dois repositórios ("o repo da diaconia"), os botões são esses dois.
+- O harness nunca escolhe sozinho, e não há repositório padrão.
+- Os apelidos são cadastrados pelo dev: com o apelido "angular", "o cadastro do Angular" passa a ser claro.
+- "Outro" recebe um caminho ou um link do GitHub: o harness registra o repositório e clona se precisar. Sem `.orchestrator/flavor.yaml`, o setup propõe o arquivo e o dev aprova.
+
+### Bases de conhecimento (o RAG)
+
+- O que entra, o que não entra, o teste das quatro perguntas e o formato das entradas continuam como nas seções abaixo.
+- **Lugar:** no harness, `flavors/<stack>/knowledge/` (da stack, pouca coisa) e `products/<produto>/knowledge/` (do produto, o principal). Nada no repositório alvo.
+- **Versão:** as bases são lidas no commit do harness, que o run já grava em `harness_sha`. Esse commit é a versão da base: sem lock nem cache.
+- **Isolamento:** um run recebe só a base da sua stack e a do seu produto. O código calcula isso e grava em `knowledge.json`; o mapa de conhecimento do painel (#22 a #24) mostra e ajusta.
+- **Busca:** no começo, sem índice: seleção por escopo nos runs, e o cockpit procura nos arquivos para responder perguntas. Um índice SQLite FTS5 em `~/.orchestrator`, isolado por produto, só entra se a seleção falhar (#32).
+- **Manutenção:** o retro propõe entradas ou correções, a candidata fica na máquina, o dev aprova por botão no painel e a aprovação vira PR no harness.
+
+### Lições
+
+A lição candidata fica na máquina. No painel, o dev escolhe com um botão onde ela vale:
+
+| Vale para | Exemplo | Vai para |
+|---|---|---|
+| A stack (todos os repositórios Node) | "vitest 5 só grava o JSON com `--outputFile`" | `flavors/node/lessons/`, por PR no harness |
+| O produto (todos os repositórios da Diaconia) | "doação nunca é apagada, só estornada" | `products/diaconia/lessons/`, por PR no harness |
+| Um repositório só | "no diaconia-node, o teste de integração precisa do banco local" | `products/diaconia/lessons/` com `repo: <remoto>`, por PR no harness |
+| Só esta máquina | "o `~/.npm` daqui tem pastas do root" | `~/.orchestrator/lessons/` |
+
+- A lição nunca vai para o repositório alvo.
+- O repositório é identificado pelo remoto, não pelo caminho absoluto: a mesma lição vale em qualquer clone.
+- Lição que pode virar check vira check. Lição de produto que se prova estável pode virar entrada da base (tipo `failure`).
+
+### Issues
+
+- As issues de um repositório alvo moram nele: o `Closes #n` funciona nativamente, e o cockpit as lê com o `gh`.
+- As issues do harness tratam só do harness.
+
+### Vários usuários
+
+- Cada pessoa ou time mantém os seus produtos na sua cópia do harness, como o kiln é o harness de uma empresa.
+- A máquina é de cada pessoa, junto com o login do `gh` e a assinatura do Claude.
+- O `.orchestrator/flavor.yaml` é do time do repositório alvo.
+- Usuário novo: clona o harness, abre o Claude Code nele e cadastra os repositórios pelo "Outro".
+
+### Do kiln, o que não adotamos agora
+
+| Do kiln | Por que não, por enquanto |
+|---|---|
+| Pacotes da base com assinatura, publicados em Releases | Não há conteúdo fora do harness: o commit do harness já é a versão |
+| Arquivo de lock no repositório alvo | O run grava o commit do harness em `harness_sha` |
+| Pasta de runs dentro do repositório alvo | Runs ficam na máquina, porque o cockpit vê todos os repositórios |
+
 ## Flavors por stack e por produto
 
-Registrado em 2026-12-11. Nada disto está implementado; serve para orientar qualquer mudança em flavor, escopo de lição ou montagem de contexto.
+Registrado em 2026-12-11 e ajustado em 2026-12-12 ao modelo da seção anterior. Serve para orientar qualquer mudança em flavor, escopo de lição ou montagem de contexto.
 
 ### Comportamento hoje com outras linguagens (limitação conhecida)
 
@@ -16,34 +113,39 @@ Registrado em 2026-12-11. Nada disto está implementado; serve para orientar qua
 
 ### Duas camadas
 
-- **Stack** (como compilar, testar, checar): `node`, `java-maven`, `dotnet`... Compartilhada, muda pouco.
-- **Produto** (o que o sistema é): ex. `diaconia`, `ecommerce-construcao`. Herda da stack (`extends: node`) e acrescenta base de conhecimento, critérios próprios na rubrica do review (ex.: dados de assistidos nunca em log; preço e estoque sempre recalculados no servidor), golden tasks do domínio e lições com escopo do produto (resolve a pendência das lições presas ao caminho absoluto).
-- Como um monolito modular: núcleo técnico compartilhado, um contexto delimitado por produto. A checagem de isolamento já garante que só os plugins do flavor do run carregam: conhecimento de um produto nunca entra num run de outro.
+- **Stack** (como compilar, testar, checar): `node`, `java-maven`, `dotnet`... Compartilhada, muda pouco. Mora em `flavors/<stack>/` no harness; cada repositório alvo diz a sua no `.orchestrator/flavor.yaml` (`extends: node`).
+- **Produto** (o que o sistema é): ex. `diaconia`, `ecommerce-construcao`. Mora em `products/<produto>/` no harness e não herda uma stack: um produto pode ter repositórios de stacks diferentes (ex.: front em Angular e back em Node). O `product.yaml` lista esses repositórios pelo remoto, e o produto acrescenta base de conhecimento, critérios próprios na rubrica do review (ex.: dados de assistidos nunca em log; preço e estoque sempre recalculados no servidor), golden tasks do domínio e lições com escopo do produto ou de um dos seus repositórios (o remoto resolve a pendência das lições presas ao caminho absoluto).
+- Um run combina as duas camadas: a stack do repositório e o produto a que ele pertence.
+- Como um monolito modular: núcleo técnico compartilhado, um contexto delimitado por produto. A checagem de isolamento já garante que só os plugins do flavor do run carregam, e o código escolhe as bases do run (a da stack e a do produto): conhecimento de um produto nunca entra num run de outro.
 
 ### Onde cada coisa mora (escala para N pessoas)
 
-Cenário: várias pessoas com o Orchestrator instalado, cada uma no seu domínio (e-commerce, contabilidade). Se o conhecimento de todos morasse no motor, ele cresceria sem limite.
+Cenário: várias pessoas com o Orchestrator instalado, cada uma no seu domínio (e-commerce, contabilidade). Se o conhecimento de todos morasse num só harness, ele cresceria sem limite.
 
 | Onde | O que guarda | Cresce com |
 |---|---|---|
-| Motor (este repositório) | pipelines, gates, prompts dos agentes, parsers, guards, flavors base de stack | só com novas stacks, que são poucas |
-| Repositório alvo (`.orchestrator/`) | flavor do projeto (`extends`), base de conhecimento, lições do projeto, critérios extras do review, golden tasks do domínio | o próprio projeto |
-| Máquina (`~/.orchestrator`) | orçamento, modelos, runs, worktrees, aprovações de comandos do repositório, lições pessoais | o uso de cada pessoa |
+| Harness (repositório privado de cada pessoa ou time) | motor (pipelines, gates, prompts dos agentes, parsers, guards); `flavors/<stack>/` (comandos, rubrica, base e lições da stack); `products/<produto>/` (repositórios, base, rubrica, golden tasks e lições do produto) | as stacks e os produtos de quem mantém aquela cópia |
+| Máquina (`~/.orchestrator`) | orçamento, modelos, registro de repositórios, runs, worktrees, aprovações de comandos, lições candidatas e lições só desta máquina, o índice quando existir | o uso de cada pessoa |
+| Repositório alvo (`.orchestrator/flavor.yaml`) | só a stack (`extends`), comandos, checks extras, globs protegidos e denies | quase nada |
 
-- Commitado no repositório, o contexto é compartilhado: a lição aprendida no run de uma pessoa vale no run de outra, e mudanças na base passam por PR.
-- Produto com vários repositórios (ex.: front e back separados): a camada de produto pode morar num repositório "do produto" referenciado pelos outros. A decidir no M5.
+- Cada pessoa ou time mantém só os seus produtos na sua cópia do harness: o conhecimento de um domínio não entra na cópia de outro.
+- Commitado no harness, o contexto é compartilhado por quem usa aquela cópia: a lição aprovada a partir do run de uma pessoa vale no run de outra, e mudanças na base passam por PR no harness.
+- Produto com vários repositórios (ex.: front e back separados): o `product.yaml` lista todos pelo remoto. Não existe um "repositório do produto" à parte.
 
 ### Onde mora a base de conhecimento (o "RAG")
 
 | Parte | Onde | Por quê |
 |---|---|---|
-| Conteúdo | repositório do produto, `.orchestrator/knowledge/` | fonte da verdade: versionada, revisada por PR, anda com o código, sem infraestrutura |
+| Conteúdo | harness: `flavors/<stack>/knowledge/` e `products/<produto>/knowledge/` | fonte da verdade: versionada, revisada por PR, sem infraestrutura; o cockpit enxerga todos os produtos, e o repositório alvo fica limpo |
+| Versão | commit do harness, gravado no run em `harness_sha` | o run diz exatamente qual base usou, sem lock nem cache |
+| Bases de um run | `knowledge.json` do run | o código escolhe só a da stack e a do produto do repositório: isolamento entre produtos |
 | Código de seleção e busca | motor | genérico, igual para todo produto (o mesmo mecanismo das lições) |
-| Índice, se um dia precisar | máquina, `~/.orchestrator` | cache derivado do repositório, refeito a partir do git a qualquer momento |
+| Índice, se um dia precisar | máquina, `~/.orchestrator`, isolado por produto | cache derivado do harness, refeito a partir do git a qualquer momento (#32) |
 
+- Nada da base mora no repositório alvo.
 - Começar sem índice: seleção por caminhos e palavras-chave basta para dezenas de entradas.
 - Depois, busca textual local antes de embeddings: sem serviço externo, resultado reproduzível, e sem mandar o conteúdo do produto a outro fornecedor (a Anthropic não oferece embeddings; pesa com LGPD).
-- Entidade externa só via servidor MCP no plugin do flavor de produto, somente leitura, com o conteúdo tratado como dado; e só quando o conhecimento nasce fora do código (ex.: regras fiscais mantidas pelo contador) ou é compartilhado por vários repositórios.
+- Entidade externa só via servidor MCP declarado no `product.yaml`, somente leitura, com o conteúdo tratado como dado; e só quando o conhecimento nasce fora do código (ex.: regras fiscais mantidas pelo contador).
 
 ### O que entra na base de conhecimento do produto
 
@@ -85,7 +187,7 @@ E uma quinta: dá para virar teste, lint ou hook? Então vira check, não texto 
 
 ### Formato de cada entrada
 
-Um Markdown curto por entrada, versionado no repositório do flavor de produto e revisado como código:
+Um Markdown curto por entrada, versionado no harness (`products/<produto>/knowledge/` ou `flavors/<stack>/knowledge/`) e revisado como código:
 
 - Frontmatter: `id`, `type` (`rule` | `glossary` | `decision` | `integration` | `failure` | `flow`), `product`, `scope` (globs e palavras-chave, como nas lições), `status` (`active` | `superseded`), `superseded_by`, `owner`, `reviewed_at`, `source`.
 - Corpo: a regra em uma ou duas frases, o porquê, um exemplo fictício e onde fica no código.
@@ -93,11 +195,12 @@ Um Markdown curto por entrada, versionado no repositório do flavor de produto e
 
 ### Como chega ao contexto de cada etapa
 
+- O código escolhe as bases do run, a da stack do repositório e a do produto a que ele pertence, lidas no commit do harness, e grava a escolha em `knowledge.json`.
 - Sem busca vetorial no começo: seleção por `scope` (caminhos do plano e palavras do pedido), com teto de tokens por etapa, como as lições (`selectLessons`).
 - Planner: regras, glossário, decisões e integrações tocadas. Reviewer: regras e compliance como critérios verificáveis. Executor: só as entradas que o plano citou por `id`.
 - Toda entrada carregada aparece na aba Contexto (M2-16) com o motivo.
 - A base é dado de referência, não instrução de sistema: o assembler a apresenta como material consultivo, e ela não pode afrouxar guards nem permissões.
-- Busca vetorial (ou um servidor MCP no plugin do flavor) só quando a base crescer a ponto de a seleção por regra falhar, e só se uma medição mostrar ganho.
+- Busca vetorial (ou um servidor MCP declarado no `product.yaml`) só quando a base crescer a ponto de a seleção por regra falhar, e só se uma medição mostrar ganho.
 
 ### Manutenção e medição
 
