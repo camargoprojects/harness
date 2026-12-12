@@ -1,7 +1,8 @@
 import type { CheckResult } from '../../src/cli/doctor.js';
 import type { PipelineId, Proposal } from '../../src/cli/intent.js';
 import type { KnownRepo } from '../../src/cli/panel.js';
-import type { GateId, OrcEvent, ReviewTarget, Run } from '../../src/config/schemas.js';
+import type { GateId, KnowledgeEdge, OrcEvent, ReviewTarget, Run } from '../../src/config/schemas.js';
+import type { KnowledgeCatalog } from '../../src/knowledge/knowledge.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { LessonView } from '../../src/server/app.js';
 import type { CostSummary } from '../../src/server/costs.js';
@@ -41,6 +42,7 @@ export interface NewRun {
   acceptance?: string[];
   budget?: number;
   issue?: number;
+  knowledge?: KnowledgeEdge[];
 }
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="orc-token"]')?.content ?? '';
@@ -78,6 +80,7 @@ export const api = {
     request<{ mode: string; file: string; branch: string | null; note: string | null }>('/api/project/adopt', { method: 'POST', body: JSON.stringify({ repo, mode }) }),
   doctor: (fresh = false) => request<DoctorReport>(`/api/doctor${fresh ? '?fresh=1' : ''}`),
   costs: () => request<CostSummary>('/api/costs'),
+  knowledge: (repo?: string) => request<KnowledgeCatalog & { repo: string }>(`/api/knowledge${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`),
   lessons: () => request<LessonView[]>('/api/lessons'),
   approveLesson: (id: string, body: { globs: string[]; keywords: string[] }) =>
     request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(body) }),

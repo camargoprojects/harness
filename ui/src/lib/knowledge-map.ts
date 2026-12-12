@@ -83,6 +83,26 @@ export function requestKnowledge(catalog: KnowledgeCatalog, edges: KnowledgeEdge
   return unique.sort((a, b) => (a.base < b.base ? -1 : a.base > b.base ? 1 : MAP_GATES.indexOf(a.gate) - MAP_GATES.indexOf(b.gate)));
 }
 
+export function knowledgeSummary(catalog: KnowledgeCatalog, edges: KnowledgeEdge[]): string {
+  if (catalog.bases.length === 0) return '';
+  if (requestKnowledge(catalog, edges) === undefined) {
+    const n = catalog.bases.filter((b) => b.default).length;
+    if (n === 0) return 'nenhuma base ligada';
+    return n === 1 ? '1 base no padrão' : `${n} bases no padrão`;
+  }
+  const ids = [...new Set(edges.map((e) => e.base))];
+  const origins = ids.map((id) => baseOrigin(catalog, edges, id));
+  const added = origins.filter((o) => o === 'added').length;
+  const changed = origins.filter((o) => o === 'changed').length;
+  const off = catalog.bases.filter((b) => b.default && baseOrigin(catalog, edges, b.id) === 'off').length;
+  const linked = ids.length;
+  const parts = [linked === 1 ? '1 base ligada' : `${linked} bases ligadas`];
+  if (added > 0) parts.push(added === 1 ? '1 adicionada' : `${added} adicionadas`);
+  if (changed > 0) parts.push(changed === 1 ? '1 alterada' : `${changed} alteradas`);
+  if (off > 0) parts.push(off === 1 ? '1 desligada' : `${off} desligadas`);
+  return parts.join(' · ');
+}
+
 export function mapLayout(catalog: KnowledgeCatalog, edges: KnowledgeEdge[]): MapLayout {
   const gates = MAP_GATES.map((g) => ({ id: g, x: GATE_X, y: GATE_Y[g] }));
   const averageGate = (base: CatalogBase) => {
