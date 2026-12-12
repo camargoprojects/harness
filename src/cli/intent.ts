@@ -1,10 +1,11 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { detectFlavor } from '../config/flavor.js';
 import { PROJECT_FILE, isProjectApproved, parseProjectFile, projectCommands, projectHash, readProjectFile } from '../config/project.js';
-import type { ProjectFile, ReviewTarget } from '../config/schemas.js';
+import { byRecentUse, loadRepos, resolveRepo } from '../config/repos.js';
+import type { ProjectFile, RepoEntry, RepoEvidence, ReviewTarget } from '../config/schemas.js';
 import { diffStats, git, reviewTarget } from '../maestro/workspace.js';
-import type { Env, RunArgs } from './commands.js';
+import { listRuns, type Env, type RunArgs } from './commands.js';
 import { issueAcceptance, issueRef, readIssue } from './issue.js';
 
 export type PipelineId = NonNullable<RunArgs['pipeline']>;
@@ -40,6 +41,64 @@ export interface Proposal {
   lines: number;
   // The GitHub issue named in the request ("issue 12", "#12" or its URL), read with gh.
   issue?: { number: number; title: string; url: string; criteria: number };
+  // The registered repository and how the request showed it (absent when the caller gave a path).
+  repo_id?: string;
+  repo_evidence?: RepoEvidence;
+}
+
+export const ASK_REPO = 'Em qual repositório devo fazer essa alteração?';
+
+export type RepoOption = Pick<RepoEntry, 'id' | 'name' | 'path' | 'remote'>;
+
+// What comes back instead of a proposal when nothing shows the repository: the developer picks an option
+// (the request goes again with `chosen`) or names another one.
+export interface RepoQuestion {
+  ready: false;
+  needs: 'repo';
+  options: RepoOption[];
+  summary: string;
+}
+
+export interface RepoRequest {
+  prompt: string;
+  // A registered id the caller suggests; it counts only when the evidence points to the same repository.
+  repo?: string;
+  chosen?: string;
+  // The run this request continues.
+  followUp?: string;
+}
+
+const question = (options: RepoEntry[]): RepoQuestion => ({
+  ready: false,
+  needs: 'repo',
+  options: options.map(({ id, name, path, remote }) => ({ id, name, path, remote })),
+  summary: ASK_REPO,
+});
+
+// The registered repository a request is about, with its evidence; otherwise the question with options.
+export function requestRepo(env: Env, args: RepoRequest): { repo: RepoEntry; evidence: RepoEvidence } | RepoQuestion {
+  const recent = byRecentUse(loadRepos(env.home), listRuns(env, Number.MAX_SAFE_INTEGER)).map((use) => use.repo);
+  const suggested = args.repo === undefined ? undefined : recent.find((r) => r.id === args.repo);
+  if (args.repo !== undefined && !suggested) throw new Error(`Nenhum repositório registrado com o id ${args.repo}. Veja os ids com: orc repos list`);
+  let followUp: { run_id: string; repo: string } | undefined;
+  if (args.followUp !== undefined) {
+    if (!/^\d+$/.test(args.followUp) || !existsSync(join(env.home, 'runs', args.followUp, 'run.json'))) throw new Error(`O run ${args.followUp} não existe.`);
+    const run = env.store.load(args.followUp);
+    followUp = { run_id: run.run_id, repo: existsSync(run.repo) ? realpathSync(run.repo) : run.repo };
+  }
+  const result = resolveRepo(args.prompt, recent, { ...(args.chosen !== undefined ? { chosen: args.chosen } : {}), ...(followUp ? { followUp } : {}) });
+  if (result.status === 'resolved' && (!suggested || result.repo === suggested)) return { repo: result.repo, evidence: result.evidence };
+  // The suggestion goes first; a request that points elsewhere offers both.
+  const options = result.status === 'resolved' ? [result.repo] : result.options;
+  return question(suggested ? [suggested, ...options.filter((r) => r !== suggested)].slice(0, 3) : options);
+}
+
+// The proposal for a request whose repository the code found; the question when it did not.
+export function proposeFor(env: Env, args: RepoRequest & { pipeline?: PipelineId }): Proposal | RepoQuestion {
+  const target = requestRepo(env, args);
+  if ('needs' in target) return target;
+  const proposal = proposeRequest(env, { prompt: args.prompt, repo: target.repo.path, ...(args.pipeline ? { pipeline: args.pipeline } : {}) });
+  return { ...proposal, repo_id: target.repo.id, repo_evidence: target.evidence };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

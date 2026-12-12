@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import type { RepoEntry } from '../../../src/config/schemas.js';
 import { api } from '../api';
 import { Button, ErrorNote } from '../components';
 import { usePolling } from '../hooks';
@@ -91,11 +92,18 @@ function AdoptActions({ repo, onDone }: { repo: string; onDone: () => void }) {
   );
 }
 
-function Section({ title, checks, repo, onChanged }: { title: string; checks: CheckView[]; repo?: string | null; onChanged?: () => void }) {
-  if (!checks.length) return null;
+function Section({ title, checks, repo, onChanged, children }: {
+  title: string;
+  checks: CheckView[];
+  repo?: string | null;
+  onChanged?: () => void;
+  children?: ReactNode;
+}) {
+  if (!checks.length && !children) return null;
   return (
     <>
       <div className="border-t border-line px-5 py-2.5 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase first:border-t-0">{title}</div>
+      {children}
       {checks.map((c) => (
         <CheckRow
           key={c.name}
@@ -116,9 +124,42 @@ function Stat({ value, label, tone }: { value: number; label: string; tone: stri
   );
 }
 
+// The repository checks run only for the registered repository picked here: the panel never assumes one.
+function RepoChoice({ repos, chosen, onChoose }: { repos: RepoEntry[]; chosen: string | undefined; onChoose: (id: string) => void }) {
+  return (
+    <div className="space-y-2 border-t border-line px-5 py-3.5">
+      {repos.length ? (
+        <>
+          {!chosen && <p className="text-fg-muted">Escolha um repositório para conferir o CLAUDE.md e a adoção do harness.</p>}
+          <div role="group" aria-label="Repositório conferido" className="flex flex-wrap gap-2">
+            {repos.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                aria-pressed={r.id === chosen}
+                title={shortPath(r.path)}
+                onClick={() => onChoose(r.id)}
+                className={`h-8 rounded-lg border px-3 text-[13px] transition ${
+                  r.id === chosen ? 'border-accent bg-accent-soft font-semibold text-accent' : 'border-line-strong text-fg-muted hover:bg-raised'
+                }`}
+              >
+                {r.name}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="text-fg-muted">Nenhum repositório registrado ainda: faça um pedido e escolha “Outro”.</p>
+      )}
+    </div>
+  );
+}
+
 export function EnvironmentView() {
   const [fresh, setFresh] = useState(0);
-  const { data, error } = usePolling(() => api.doctor(fresh > 0), 0, [fresh]);
+  const [repo, setRepo] = useState<string>();
+  const { data, error } = usePolling(() => api.doctor(fresh > 0, repo), 0, [fresh, repo]);
+  const { data: repos } = usePolling(api.repos, 0, []);
   const views = data ? checkViews(data.checks) : [];
   const summary = data ? checkSummary(data.checks) : undefined;
   const repoName = data?.repo ? shortPath(data.repo).split('/').pop() : undefined;
@@ -154,7 +195,9 @@ export function EnvironmentView() {
                 checks={views.filter((c) => c.section === 'repo')}
                 repo={data.repo}
                 onChanged={() => setFresh((n) => n + 1)}
-              />
+              >
+                <RepoChoice repos={repos ?? []} chosen={repo} onChoose={setRepo} />
+              </Section>
             </div>
             <p className="text-[12px] text-fg-subtle">O harness não instala nada sozinho: copie o comando e rode no terminal.</p>
           </>

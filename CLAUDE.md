@@ -62,7 +62,10 @@ Architecture invariants, enforced where noted; if a change needs to break one, s
 
 Also: subprocesses use `execFile`/`execFileSync`/`spawn` with argv arrays, never a shell
 (architecture test); never weaken a guard, budget cap or isolation check to make a run pass.
-Cockpit: see the `harness` skill (`plugins/orchestrator/`), never loaded in gate sessions.
+Cockpit: a Claude Code session in the harness takes any request through the `harness` skill
+(`plugins/orchestrator/`, never loaded in gate sessions). A request becomes a run only with evidence of
+its repository (`orc ask`, `orc repos resolve`) and the developer's confirmation; questions are answered
+by reading, never by a run, and a hook denies writes in the other registered repositories.
 
 ## 4. Subsystem map
 

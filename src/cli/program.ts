@@ -5,6 +5,7 @@ import {
   abort,
   addBaseline,
   approve,
+  addRepoLink,
   clean,
   createRun,
   defaultEnv,
@@ -22,7 +23,9 @@ import {
   type Env,
 } from './commands.js';
 import type { Run } from '../config/schemas.js';
-import { PIPELINES, proposeRequest, type PipelineId } from './intent.js';
+import { addRepo, getRepo, isRepoLink, loadRepos, removeRepo, setAliases } from '../config/repos.js';
+import { PIPELINES, proposeFor, requestRepo, type PipelineId, type Proposal, type RepoQuestion } from './intent.js';
+import { formatNextIssues, nextIssues } from './issue.js';
 import { DEFAULT_PORT, startServer } from '../server/index.js';
 import { evalReport, runBaseline, runEval } from '../evals/run-eval.js';
 import { approveLesson, listLessons, retireLesson, type Lesson } from '../lessons/lessons.js';
@@ -120,20 +123,32 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
       printDelivery(e, await drive(e, run.run_id));
     });
 
+  // A question about the repository lists the options under it, one per line.
+  const describe = (answer: Proposal | RepoQuestion) =>
+    'needs' in answer ? [answer.summary, ...answer.options.map((o) => `- ${o.id} (${o.path})`)].join('\n') : answer.summary;
+  const repoRequest = (prompt: string, opts: { repo?: string; chosen?: string; followUp?: string }) => ({
+    prompt,
+    ...(opts.repo ? { repo: opts.repo } : {}),
+    ...(opts.chosen ? { chosen: opts.chosen } : {}),
+    ...(opts.followUp ? { followUp: opts.followUp } : {}),
+  });
+
   // The natural-language entry point: the Claude Code skill runs this for the developer, who never types it.
   program
     .command('ask')
-    .description('Read a natural-language request, propose what to do and, with --yes, run it')
+    .description('Read a natural-language request, find its repository with evidence, propose what to do and, with --yes, run it')
     .argument('<request>', 'what the developer asked for, verbatim')
-    .option('--repo <path>', 'git repository (default: current directory)')
+    .option('--repo <id>', 'registered repository id; it counts only when the request, --follow-up or --chosen points to it')
+    .option('--chosen <id>', 'repository the developer picked among the options')
+    .option('--follow-up <run>', 'run this request continues; its repository is the evidence')
     .addOption(new Option('--pipeline <id>', 'override the type read from the request').choices(PIPELINES))
     .option('--json', 'print the proposal as JSON')
     .option('--yes', 'start the run after the person confirmed the proposal')
-    .action(async (request: string, opts: { repo?: string; pipeline?: PipelineId; json?: boolean; yes?: boolean }) => {
+    .action(async (request: string, opts: { repo?: string; chosen?: string; followUp?: string; pipeline?: PipelineId; json?: boolean; yes?: boolean }) => {
       const e = env();
-      const proposal = proposeRequest(e, { prompt: request, repo: opts.repo ?? process.cwd(), ...(opts.pipeline ? { pipeline: opts.pipeline } : {}) });
+      const proposal = proposeFor(e, { ...repoRequest(request, opts), ...(opts.pipeline ? { pipeline: opts.pipeline } : {}) });
       if (!opts.yes || !proposal.ready) {
-        deps.print(opts.json ? JSON.stringify(proposal, null, 2) : proposal.summary);
+        deps.print(opts.json ? JSON.stringify(proposal, null, 2) : describe(proposal));
         if (opts.yes) process.exitCode = 1;
         return;
       }
@@ -143,27 +158,27 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
         pipeline: proposal.pipeline,
         ...(proposal.target ? { target: proposal.target } : {}),
         ...(proposal.issue ? { issue: proposal.issue.number } : {}),
+        ...(proposal.repo_evidence ? { repo_evidence: proposal.repo_evidence } : {}),
       });
       deps.print(`Run ${run.run_id} criado: ${proposal.summary}`);
       printDelivery(e, await drive(e, run.run_id));
     });
 
+  // No default repository: each request in the panel shows its repository, or the panel asks.
   program
     .command('serve')
     .description('Open the local panel (runs, approvals, costs) on 127.0.0.1')
     .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
     .option('--open', 'open the panel in the browser')
-    .option('--repo <path>', 'repository for runs started from the panel (default: current directory, if a repository)')
-    .action(async (opts: { port: number; open?: boolean; repo?: string }) => {
-      const repo = opts.repo ? resolve(opts.repo) : isGitRepo(process.cwd()) ? process.cwd() : undefined;
-      const url = await startServer(env(), opts.port, !!opts.open, repo);
-      deps.print(`Painel em ${url} (Ctrl-C para parar). ${repo ? `Novos pedidos rodam em ${repo}.` : 'Novos pedidos rodam no repositório escolhido no painel.'}`);
+    .action(async (opts: { port: number; open?: boolean }) => {
+      const url = await startServer(env(), opts.port, !!opts.open);
+      deps.print(`Painel em ${url} (Ctrl-C para parar).`);
     });
 
   program
     .command('panel')
     .description('Make sure the panel runs in the background (the plugin calls this when a session starts)')
-    .option('--repo <path>', 'repository the session was opened in; the panel offers it first')
+    .option('--repo <path>', 'repository the session was opened in (kept in repos.json, which the registry imports once)')
     .option('--port <n>', 'port', (v) => parseInt(v, 10), DEFAULT_PORT)
     .action(async (opts: { repo?: string; port: number }) => {
       const e = env();
@@ -176,6 +191,14 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
           }
         })();
         if (top) recordRepo(e.home, top, e.now());
+      }
+      // The cockpit works from the harness checkout, so the harness itself is always in the registry.
+      if (isGitRepo(e.harnessRoot)) {
+        try {
+          addRepo(e.home, e.harnessRoot, e.now());
+        } catch (error) {
+          deps.print(`Orchestrator: não consegui registrar o harness em repos.yaml: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
       const logs = join(e.home, 'logs');
       mkdirSync(logs, { recursive: true });
@@ -192,6 +215,74 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
       });
       const outdated = result.outdated ? ' (versão anterior do harness: será trocada quando terminar o run que está conduzindo)' : '';
       deps.print(result.up ? `Painel do Orchestrator: ${result.url}${outdated}` : `O painel do Orchestrator não subiu; veja ${log}`);
+    });
+
+  // The registry of repositories the harness may send work to; the cockpit skill and the panel use it.
+  const repos = program.command('repos').description('Repositories the harness may send work to (~/.orchestrator/repos.yaml)');
+  repos
+    .command('list')
+    .description('List the registered repositories')
+    .option('--json', 'print the registry as JSON')
+    .action((opts: { json?: boolean }) => {
+      const list = loadRepos(env().home);
+      if (opts.json) return deps.print(JSON.stringify(list, null, 2));
+      if (!list.length) return deps.print('Nenhum repositório registrado.');
+      for (const r of list) {
+        deps.print(`${r.id}  ${r.path}${r.remote ? `  ${r.remote}` : ''}${r.aliases.length ? `  (apelidos: ${r.aliases.join(', ')})` : ''}`);
+      }
+    });
+  repos
+    .command('add')
+    .argument('<path-or-link>', 'local path of a git repository, or its GitHub link')
+    .description('Register a repository; a GitHub link not on this machine is cloned into projects_dir first')
+    .action((target: string) => {
+      const e = env();
+      const { repo, added, cloned } = isRepoLink(target) ? addRepoLink(e, target) : { ...addRepo(e.home, target, e.now()), cloned: false };
+      deps.print(`${cloned ? 'Repositório clonado e registrado' : added ? 'Repositório registrado' : 'Já estava registrado'}: ${repo.id} (${repo.path})`);
+    });
+  repos
+    .command('alias')
+    .argument('<id>', 'repository id, as `orc repos list` shows it')
+    .argument('<aliases...>', 'names a request may use for it')
+    .description('Set the aliases of a repository')
+    .action((id: string, aliases: string[]) => {
+      const repo = setAliases(env().home, id, aliases);
+      deps.print(`Apelidos de ${repo.id}: ${repo.aliases.join(', ')}`);
+    });
+  repos
+    .command('remove')
+    .argument('<id>', 'repository id, as `orc repos list` shows it')
+    .description('Remove a repository from the registry (its files stay)')
+    .action((id: string) => {
+      const repo = removeRepo(env().home, id);
+      deps.print(`Repositório ${repo.id} removido do registro; os arquivos continuam em ${repo.path}.`);
+    });
+  repos
+    .command('resolve')
+    .argument('<request>', 'what the developer asked for, verbatim')
+    .option('--chosen <id>', 'repository the developer picked among the options')
+    .option('--follow-up <run>', 'run this request continues; its repository is the evidence')
+    .option('--json', 'print the answer as JSON')
+    .description('Find the repository a request is about, only with evidence; otherwise list up to 3 options')
+    .action((request: string, opts: { chosen?: string; followUp?: string; json?: boolean }) => {
+      const found = requestRepo(env(), repoRequest(request, opts));
+      if ('needs' in found) return deps.print(opts.json ? JSON.stringify(found, null, 2) : describe(found));
+      const answer = { ready: true, repo: found.repo, evidence: found.evidence };
+      deps.print(opts.json ? JSON.stringify(answer, null, 2) : `${found.repo.id} (${found.repo.path}), pela evidência ${found.evidence.kind}: ${found.evidence.text}`);
+    });
+
+  // "Qual a próxima issue?" is answered by code, never by a run: the cockpit skill calls this.
+  program
+    .command('issues')
+    .description('GitHub issues of a registered repository')
+    .command('next')
+    .description('Suggest up to 3 issues to work on next: ready labels, open dependencies and milestone order')
+    .option('--repo <id>', 'registered repository id (default: the harness itself)')
+    .option('--json', 'print the candidates as JSON')
+    .action((opts: { repo?: string; json?: boolean }) => {
+      const e = env();
+      const next = nextIssues(opts.repo ? getRepo(e.home, opts.repo).path : e.harnessRoot, e.gh);
+      deps.print(opts.json ? JSON.stringify(next, null, 2) : formatNextIssues(next));
     });
 
   program

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { parseArtifact } from './schemas.js';
@@ -59,9 +59,18 @@ export const ConfigSchema = z.object({
   git_author: z
     .object({ name: z.string().min(1), email: z.string().min(1) })
     .default({ name: 'Orchestrator', email: 'orchestrator@localhost' }),
+  // Where a repository given by its GitHub link is cloned; absent = the folder that holds the harness.
+  projects_dir: z
+    .string()
+    .refine((path) => path.startsWith('/'), 'use an absolute path')
+    .optional(),
 });
 
 export type OrchestratorConfig = z.infer<typeof ConfigSchema>;
+
+export function projectsDir(config: OrchestratorConfig, harnessRoot: string): string {
+  return config.projects_dir ?? dirname(harnessRoot);
+}
 
 export function orchestratorHome(): string {
   return process.env.ORCHESTRATOR_HOME ?? join(homedir(), '.orchestrator');

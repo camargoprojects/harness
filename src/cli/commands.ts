@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { personalSkillNames } from '../config/assembler.js';
-import { loadConfig, orchestratorHome, type OrchestratorConfig } from '../config/config.js';
+import { loadConfig, orchestratorHome, projectsDir, type OrchestratorConfig } from '../config/config.js';
+import { addRepoFromUrl } from '../config/repos.js';
 import { detectFlavor, flavorRef, loadFlavor, type Flavor } from '../config/flavor.js';
 import {
   PROJECT_DIR,
@@ -22,7 +23,7 @@ import {
   readProjectFile,
   satisfies,
 } from '../config/project.js';
-import { KnowledgeSnapshotSchema, ProjectArtifactSchema, type KnowledgeEdge, RepoLessonsSchema, parseArtifact, type ProjectArtifact, type ReviewTarget, type Run } from '../config/schemas.js';
+import { KnowledgeSnapshotSchema, ProjectArtifactSchema, type KnowledgeEdge, RepoLessonsSchema, parseArtifact, type ProjectArtifact, type RepoEvidence, type ReviewTarget, type Run } from '../config/schemas.js';
 import { loadTask } from '../evals/tasks.js';
 import { issueAcceptance, issuePrompt, readIssue } from './issue.js';
 import { REPO_LESSONS_DIR, findLesson, lessonText, readRepoLessons, retireLesson } from '../lessons/lessons.js';
@@ -149,6 +150,14 @@ export interface RunArgs {
   knowledge?: KnowledgeEdge[];
   // GitHub issue number: the issue becomes the request (body as specification, its acceptance criteria).
   issue?: number;
+  // How the request showed its repository (requests from the cockpit and the panel); recorded in the run.
+  repo_evidence?: RepoEvidence;
+}
+
+// A repository given by its GitHub link (the CLI and the panel's "Outro"): cloned into projects_dir when it is
+// not on this machine yet, then registered.
+export function addRepoLink(env: Env, url: string) {
+  return addRepoFromUrl(env.home, url, env.now(), { projectsDir: projectsDir(env.config, env.harnessRoot), gh: env.gh ?? gh });
 }
 
 export function createRun(env: Env, args: RunArgs): Run {
@@ -199,6 +208,7 @@ export function createRun(env: Env, args: RunArgs): Run {
     flavor: flavorRef(flavor),
     mode: args.mode ?? 'standard',
     repo,
+    ...(args.repo_evidence ? { repo_evidence: args.repo_evidence } : {}),
     base,
     branch: inPlace ? current || 'HEAD' : branchName(runId, issue ? `issue-${issue.number}-${issue.title}` : prompt),
     worktree: inPlace ? repo : worktreePath(env.home, runId),

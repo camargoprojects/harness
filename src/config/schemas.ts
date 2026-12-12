@@ -229,6 +229,14 @@ export const ApprovalSchema = z.object({
 export const ReviewTargetSchema = z.enum(['commits', 'worktree']);
 export type ReviewTarget = z.infer<typeof ReviewTargetSchema>;
 
+// How the request showed which repository it is about, checked by code: its id, name or alias, a path,
+// the GitHub remote, the run it continues, or the developer's choice among the options.
+export const RepoEvidenceSchema = z.strictObject({
+  kind: z.enum(['name', 'path', 'remote', 'follow_up', 'chosen']),
+  text: nonEmpty,
+});
+export type RepoEvidence = z.infer<typeof RepoEvidenceSchema>;
+
 export const RunSchema = z.object({
   run_id: nonEmpty,
   intent: nonEmpty,
@@ -242,6 +250,8 @@ export const RunSchema = z.object({
   // Review depth chosen from the real diff after execute; it only goes up across iterations.
   review_depth: z.object({ depth: z.enum(['skip', 'standard', 'deep']), reason: nonEmpty }).optional(),
   repo: nonEmpty,
+  // Absent in runs from before the registry and in runs created by internal commands with a path.
+  repo_evidence: RepoEvidenceSchema.optional(),
   base: nonEmpty,
   branch: nonEmpty,
   worktree: nonEmpty,
@@ -468,10 +478,26 @@ export const KnowledgeSnapshotSchema = z.object({
 export type KnowledgeSnapshot = z.infer<typeof KnowledgeSnapshotSchema>;
 export type KnowledgeEntryMeta = z.infer<typeof KnowledgeEntryMetaSchema>;
 
+// ---------- repository registry (~/.orchestrator/repos.yaml) ----------
+
+// A repository the harness may send work to. Requests name it by id, name or alias; remote is the
+// GitHub repository as github.com/<owner>/<name>, or null without one.
+export const RepoEntrySchema = z.strictObject({
+  id: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'use kebab-case: lowercase letters, digits and single dashes'),
+  name: nonEmpty,
+  aliases: z.array(nonEmpty).default([]),
+  path: nonEmpty.refine((path) => path.startsWith('/'), 'use an absolute path'),
+  remote: z.string().regex(/^github\.com\/[\w.-]+\/[\w.-]+$/, 'use github.com/<owner>/<name>').nullable(),
+  added_at: isoDate,
+});
+export const RepoRegistrySchema = z.array(RepoEntrySchema).refine(hasUniqueIds, 'repository ids must be unique');
+export type RepoEntry = z.infer<typeof RepoEntrySchema>;
+
 export const exportedSchemas = {
   'repo-lessons': RepoLessonsSchema,
   'knowledge': KnowledgeSnapshotSchema,
   'project': ProjectArtifactSchema,
+  'repos': RepoRegistrySchema,
   'request': RequestSchema,
   'classify-output': ClassifyOutputSchema,
   'plan-output': PlanOutputSchema,

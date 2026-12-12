@@ -1,11 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { extname, isAbsolute, join } from 'node:path';
 import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
   abort as abortRun,
+  addRepoLink,
   approve,
   createRun,
   draft,
@@ -19,9 +20,10 @@ import {
   type RunArgs,
 } from '../cli/commands.js';
 import type { CheckResult } from '../cli/doctor.js';
-import { proposeRequest } from '../cli/intent.js';
-import { harnessVersion, knownRepoDetails, type KnownRepo } from '../cli/panel.js';
-import { KnowledgeEdgeSchema, RequestSchema, type Run } from '../config/schemas.js';
+import { proposeFor, requestRepo, type RepoRequest } from '../cli/intent.js';
+import { harnessVersion, type KnownRepo } from '../cli/panel.js';
+import { addRepo, byRecentUse, loadRepos } from '../config/repos.js';
+import { KnowledgeEdgeSchema, RepoEntrySchema, RequestSchema, type RepoEntry, type Run } from '../config/schemas.js';
 import { knowledgeCatalog } from '../knowledge/knowledge.js';
 import { approveLesson, listLessons, retireLesson, type Lesson, type LessonMeta } from '../lessons/lessons.js';
 import { loadPipeline } from '../maestro/pipeline.js';
@@ -42,9 +44,6 @@ export interface ServerDeps {
   // Random per `orc serve`; the panel gets it inside the HTML it is served.
   token: string;
   uiDir?: string;
-  // Repository for runs started from the panel when the request names none (`orc serve --repo`, or its
-  // cwd when that is a repository). Without it, the most recent known repository is the default.
-  defaultRepo?: string;
   // `orc doctor` checks, for the panel's checklist; with a repository, its CLAUDE.md is measured too.
   checks?: (repo?: string) => Promise<CheckResult[]>;
   // Stops this server; asked by `orc panel` when a newer build of the harness exists.
@@ -62,9 +61,16 @@ const MAX_DIFF_BYTES = 4 * 1024 * 1024;
 const DOCTOR_TTL_MS = 5 * 60_000;
 
 
+// The repository of a request is never taken from the panel as is: `repo` (a registered id) counts only when
+// the request, `chosen` (the developer's pick) or `follow_up` (the run it continues) points to it.
+const RepoFields = {
+  repo: RepoEntrySchema.shape.id.optional(),
+  chosen: RepoEntrySchema.shape.id.optional(),
+  follow_up: z.string().regex(RUN_ID).optional(),
+};
 const NewRunSchema = z.object({
   prompt: z.string().trim().min(1).optional(),
-  repo: z.string().min(1).optional(),
+  ...RepoFields,
   pipeline: z.enum(['feature', 'plan-only', 'review-only']).default('feature'),
   base: z.string().min(1).optional(),
   mode: z.enum(['quick', 'standard', 'full']).optional(),
@@ -78,7 +84,7 @@ const NewRunSchema = z.object({
 });
 const IntentSchema = z.object({
   prompt: z.string().trim().min(1),
-  repo: z.string().min(1).optional(),
+  ...RepoFields,
   pipeline: z.enum(['feature', 'plan-only', 'review-only']).optional(),
 });
 const NoteSchema = z.object({ note: z.string().optional() });
@@ -86,7 +92,15 @@ const Patterns = z.array(z.string().trim().min(1).max(200)).max(20).default([]);
 const ApproveLessonSchema = z.object({ globs: Patterns, keywords: Patterns });
 const RetireLessonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 const GuideSchema = z.object({ text: z.string().trim().min(1) });
+// repo: a registered id or path.
 const AdoptSchema = z.object({ repo: z.string().min(1), mode: z.enum(['team', 'machine']) });
+// A folder of this machine, or a GitHub link that the harness clones into projects_dir.
+const NewRepoSchema = z.union([
+  z.strictObject({
+    path: z.string().trim().min(1).max(1024).refine(isAbsolute, 'Informe o caminho completo da pasta do repositório (começando com /).'),
+  }),
+  z.strictObject({ url: z.string().trim().min(1).max(300) }),
+]);
 
 const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
@@ -293,23 +307,44 @@ export function createApp(deps: ServerDeps): Hono {
     }
   });
 
-  const repoDetails = (): KnownRepo[] => {
-    const known = knownRepoDetails(env.home, listRuns(env, Number.MAX_SAFE_INTEGER));
-    if (!deps.defaultRepo) return known;
-    const fixed = known.find((r) => r.path === deps.defaultRepo) ?? {
-      path: deps.defaultRepo,
-      name: basename(deps.defaultRepo),
-      used_at: startedAt,
-      via: 'session' as const,
-      run_id: null,
-    };
-    return [fixed, ...known.filter((r) => r.path !== deps.defaultRepo)];
-  };
-  const repos = (): string[] => repoDetails().map((r) => r.path);
+  // Only a registered repository, by id or path: a typed path never reaches git from here.
+  const registeredRepo = (key: string): RepoEntry | undefined => loadRepos(env.home).find((r) => r.id === key || r.path === key);
+  const unknownRepo = (c: Context, key: string) => c.json({ error: `Repositório não registrado: ${key}` }, 400);
+  const repoRequest = (prompt: string, input: { repo?: string | undefined; chosen?: string | undefined; follow_up?: string | undefined }): RepoRequest => ({
+    prompt,
+    ...(input.repo ? { repo: input.repo } : {}),
+    ...(input.chosen ? { chosen: input.chosen } : {}),
+    ...(input.follow_up ? { followUp: input.follow_up } : {}),
+  });
 
+  // The registry of repositories the harness may send work to (~/.orchestrator/repos.yaml).
+  app.get('/api/repos', (c) => {
+    try {
+      return c.json(loadRepos(env.home));
+    } catch (error) {
+      return fail(c, error);
+    }
+  });
+
+  // The typed path reaches git only inside addRepo, which refuses anything but a git repository; a link reaches
+  // gh only as github.com/<owner>/<name>, cloned into a new folder.
+  app.post('/api/repos', async (c) => {
+    const input = await body(c, NewRepoSchema);
+    if (input instanceof Response) return input;
+    try {
+      const { repo, added } = 'url' in input ? addRepoLink(env, input.url) : addRepo(env.home, input.path, env.now());
+      return c.json(repo, added ? 201 : 200);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  // The registered repositories, most recent use first. No default: `repo` is always null.
   app.get('/api/info', (c) => {
-    const details = repoDetails();
-    return c.json({ repo: details[0]?.path ?? null, repos: details.map((r) => r.path), details });
+    const details = byRecentUse(loadRepos(env.home), listRuns(env, Number.MAX_SAFE_INTEGER)).map(
+      ({ repo, used_at, run_id }): KnownRepo => ({ path: repo.path, name: repo.name, used_at, via: run_id ? 'run' : 'session', run_id }),
+    );
+    return c.json({ repo: null, repos: details.map((r) => r.path), details });
   });
 
   let lastChecks: { repo: string | undefined; at: number; checks: CheckResult[] } | undefined;
@@ -324,13 +359,14 @@ export function createApp(deps: ServerDeps): Hono {
     return c.json({ stopping: true }, 202);
   });
 
-  // Only a repository the panel offered; the file is written in the checkout or proposed as a branch.
+  // Only a registered repository; the file is written in the checkout or proposed as a branch.
   app.post('/api/project/adopt', async (c) => {
     const input = await body(c, AdoptSchema);
     if (input instanceof Response) return input;
-    if (!repos().includes(input.repo)) return c.json({ error: `Unknown repository: ${input.repo}` }, 400);
+    const repo = registeredRepo(input.repo);
+    if (!repo) return unknownRepo(c, input.repo);
     try {
-      const adoption = adoptProject(env, input.repo, input.mode);
+      const adoption = adoptProject(env, repo.path, input.mode);
       lastChecks = undefined;
       return c.json(adoption);
     } catch (error) {
@@ -338,25 +374,28 @@ export function createApp(deps: ServerDeps): Hono {
     }
   });
 
-  // Every knowledge base declared in a repository the panel offered, as committed at HEAD: the choices
-  // of the knowledge map. Broken files come as problems, never as bases.
+  // Every knowledge base declared in a registered repository (?repo=, id or path), as committed at HEAD: the
+  // choices of the knowledge map. Broken files come as problems, never as bases.
   app.get('/api/knowledge', (c) => {
-    const known = repos();
     const asked = c.req.query('repo');
-    if (asked && !known.includes(asked)) return c.json({ error: `Unknown repository: ${asked}` }, 400);
-    const repo = asked ?? known[0];
-    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
+    if (!asked) return c.json({ error: 'Escolha o repositório: ?repo=<id>.' }, 400);
+    const repo = registeredRepo(asked);
+    if (!repo) return unknownRepo(c, asked);
     try {
-      return c.json({ repo, ...knowledgeCatalog(repo, 'HEAD') });
+      return c.json({ repo: repo.path, ...knowledgeCatalog(repo.path, 'HEAD') });
     } catch (error) {
       return fail(c, error);
     }
   });
 
-  // The checks run commands (gh may reach the network), so the result is kept a few minutes.
+  // The checks run commands (gh may reach the network), so the result is kept a few minutes. The repository
+  // checks only for a registered repository asked with ?repo= (id or path).
   app.get('/api/doctor', async (c) => {
     if (!deps.checks) return c.json({ error: 'checks not available' }, 501);
-    const repo = repos()[0];
+    const asked = c.req.query('repo');
+    const entry = asked ? registeredRepo(asked) : undefined;
+    if (asked && !entry) return unknownRepo(c, asked);
+    const repo = entry?.path;
     const now = env.now().getTime();
     if (c.req.query('fresh') || !lastChecks || lastChecks.repo !== repo || now - lastChecks.at > DOCTOR_TTL_MS) {
       lastChecks = { repo, at: now, checks: await deps.checks(repo) };
@@ -390,31 +429,29 @@ export function createApp(deps: ServerDeps): Hono {
   };
 
   // What the harness would do with a request typed in the panel; nothing runs until the person confirms.
+  // Without evidence of the repository the answer is the question (`needs: 'repo'`) with its options.
   app.post('/api/intent', async (c) => {
     const input = await body(c, IntentSchema);
     if (input instanceof Response) return input;
-    const known = repos();
-    // Only a repository the panel offered: a typed path never reaches git from here.
-    if (input.repo && !known.includes(input.repo)) return c.json({ error: `Unknown repository: ${input.repo}` }, 400);
-    const repo = input.repo ?? known[0];
-    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
     try {
-      return c.json(proposeRequest(env, { prompt: input.prompt, repo, ...(input.pipeline ? { pipeline: input.pipeline } : {}) }));
+      return c.json(proposeFor(env, { ...repoRequest(input.prompt, input), ...(input.pipeline ? { pipeline: input.pipeline } : {}) }));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   });
 
+  // The repository is resolved again from the same fields /api/intent got, and the run records the evidence.
   app.post('/api/runs', async (c) => {
     const input = await body(c, NewRunSchema);
     if (input instanceof Response) return input;
-    const repo = input.repo ?? repos()[0];
-    if (!repo) return c.json({ error: 'No repository: open Claude Code in a repository or start the panel with `orc serve --repo <path>`.' }, 400);
-    const busy = driver.busyWith(repo);
-    if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
     try {
+      const target = requestRepo(env, repoRequest(input.prompt ?? '', input));
+      if ('needs' in target) return c.json({ error: target.summary, needs: target.needs, options: target.options }, 400);
+      const busy = driver.busyWith(target.repo.path);
+      if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
       const args: RunArgs = {
-        repo,
+        repo: target.repo.path,
+        repo_evidence: target.evidence,
         pipeline: input.pipeline,
         ...(input.prompt ? { prompt: input.prompt } : {}),
         ...(input.base ? { base: input.base } : {}),

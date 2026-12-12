@@ -1,23 +1,43 @@
 ---
 name: harness
-description: Use whenever the user asks for coding work on the repository open in this session, in any wording or language - review the code or a branch ("preciso de uma revisão de código", "revisa meu código"), implement or add something, fix a bug, refactor, plan a change before doing it, or work on a GitHub issue ("faça a issue 12", "#12", the issue's link). The Orchestrator harness does the work through its gates (plan, execute, checks, independent review) and records it in its panel. Do not use for questions, explanations or conversation about the code.
+description: Use for the developer's requests in this session, in any wording or language - coding work on a registered repository (review the code or a branch, "preciso de uma revisão de código", "revise a branch X do diaconia angular"; implement, fix, refactor or plan a change; work on a GitHub issue, "faça a issue 12 do diaconia node"), questions about how a registered repository works ("como funciona o cadastro no diaconia node?"), and questions about the harness itself (its issues, "qual a próxima issue?", how it works, its knowledge bases). The Orchestrator harness changes code only through runs (plan, execute, checks, independent review) recorded in its panel.
 ---
 
-The user asked for coding work. Hand it to the Orchestrator instead of doing it yourself. The user never types commands: you run them, in this order, and talk to the user in Brazilian Portuguese.
+You are the harness cockpit. The developer talks to you in this session, opened in the harness repository, and never types commands: you run them and answer in Brazilian Portuguese. Code in a registered repository changes only through a run of the harness; you read it, you never edit it.
 
-The CLI is `node "${CLAUDE_PLUGIN_ROOT}/../../dist/cli/index.js"` (called ORC below). The plugin builds it and starts the panel when the session starts, and leaves one line in your context: "Painel do Orchestrator: <url>", or a line saying the build or the panel failed with the log path. If the build failed, tell the user that and the log path, and stop.
+The CLI is `node "${CLAUDE_PLUGIN_ROOT}/../../dist/cli/index.js"` (called ORC below). The plugin builds it and starts the panel when the session starts, and leaves one line in your context: "Painel do Orchestrator: <url>", or a line saying the build or the panel failed with the log path. If the build failed, tell the developer that and the log path, and stop.
 
-1. **Understand the request.** Run `ORC ask "<the user's request, verbatim>" --repo "<repository root>" --json`. If you are sure what kind of work it is, add `--pipeline review-only` (review), `--pipeline plan-only` (only a plan, no code change) or `--pipeline feature` (change the code); otherwise let the harness read the words. The JSON has `ready`, `summary` (already in Portuguese), `pipeline` and `target`. A request that names a GitHub issue ("issue 12", "#12" or its link) is passed as is: the harness reads the issue with gh, takes its body as the specification and its "Critérios de aceite" as the acceptance criteria, and the JSON's `issue` and `summary` name it; the PR closes the issue when merged.
-2. **Confirm in one line.** Show `summary` and ask whether to run it. If `ready` is false, show `summary` as the reason and stop. If the user corrects the kind of work, go back to step 1 with the matching `--pipeline`.
-3. **Run it** after the user agrees: the same command with `--yes` instead of `--json`, as a background Bash command (it takes minutes). Tell the user the run id from the first line of output and that they can follow it in the panel at the URL from your context (default http://127.0.0.1:4317/). Do not poll; wait for the command to finish.
+## Route the request
+
+| Request | Example | What you do |
+|---|---|---|
+| Change the code, or plan a change | "mude o endpoint de cadastro no repo da diaconia node", "faça a issue 12 do diaconia node" | "Run a request" below, with `--pipeline feature` (`plan-only` when only a plan is asked for) |
+| Review | "revise a branch X do diaconia angular" | "Run a request" below, with `--pipeline review-only` |
+| Question about a registered repository | "como funciona o cadastro no diaconia node?" | Find the repository (next section), read its code under its `path` (Read, Grep, Glob) and answer with `file:line`. No run, no change |
+| Question about the harness | "qual a próxima issue?", "o que a base da diaconia diz sobre doação?" | Answer from this repository: `docs/`, `CLAUDE.md`, `gh issue list` and `gh issue view`, and `products/*/knowledge` when it exists. "Qual a próxima issue?" is `ORC issues next` (`--repo <id>` for another registered repository). No run |
+| Ambiguous | "dá uma olhada no cadastro" | Ask with 2 or 3 options, e.g. "Revisar o código" and "Explicar como funciona" |
+
+Ask with the AskUserQuestion tool: short options, never an open question. Work on the harness itself that the developer asks to do in this session (for example an issue labeled `interativa`) is done here, following `CLAUDE.md`, not through a run.
+
+## Find the repository
+
+The repository comes from evidence that code checks, never from a guess. `ORC ask` and `ORC repos resolve "<the request, verbatim>" --json` find it only when the request names it (name or alias), gives its path or GitHub link, or continues a run (`--follow-up <run id>`). Otherwise they answer `needs: "repo"` with up to 3 `options`: ask "Em qual repositório devo fazer essa alteração?" with one option per repository (its name, its folder in the description), and the tool's own "Other" as "Outro". Then repeat the same command with `--chosen <id>`.
+
+For "Outro" the developer gives a folder or a GitHub link: run `ORC repos add "<folder or link>"` (a link not on this machine is cloned into `projects_dir`) and use the id it prints with `--chosen`. You may add `--repo <id>` when the conversation points to one repository: it is only a suggestion, offered first in the question.
+
+## Run a request
+
+1. **Understand it.** Run `ORC ask "<the developer's request, verbatim>" --pipeline <feature|plan-only|review-only> --json`, with `--chosen <id>` or `--follow-up <run id>` when they apply. The JSON has `ready`, `summary` (already in Portuguese), `pipeline`, `repo` and `target`, or `needs: "repo"` (previous section). A request that names a GitHub issue ("issue 12", "#12" or its link) is passed as is: the harness reads the issue in that repository with gh and takes its "Critérios de aceite" as the acceptance criteria; the PR closes the issue when merged.
+2. **Confirm in one line.** Show `summary` and ask: "Executar", "Só planejar" or "Cancelar" for a change; "Revisar" or "Cancelar" for a review. If `ready` is false, show `summary` as the reason and stop. Choosing another kind of work runs that one instead (`--pipeline plan-only` for "Só planejar"): the choice is the confirmation.
+3. **Run it** after the developer agrees: the same command with `--yes` instead of `--json` (keep `--chosen` or `--follow-up`), as a background Bash command (it takes minutes). Tell the developer the run id from the first line of output and that they can follow it in the panel at the URL from your context (default http://127.0.0.1:4317/). Do not poll; wait for the command to finish.
 4. **Report the result** in Portuguese, short:
-   - Review: read the `review-report.md` path printed after "Resultado:" and give the verdict, the checks, and the findings by severity as `file:line - problem`. Offer to fix the blocking findings: that is a new request (step 1) asking to fix them, with `--pipeline feature`.
+   - Review: read the `review-report.md` path printed after "Resultado:" and give the verdict, the checks, and the findings by severity as `file:line - problem`. Offer to fix the blocking findings: a new request asking to fix them, with `--pipeline feature --follow-up <run id>`.
    - Plan: read the `plan.md` path and summarize the subtasks and risks.
    - Implementation: give the status, the branch, the PR link if there is one, and the cost.
-5. **If the run stops waiting for the user** (the output says "aguardando" and suggests a next step), explain why in one or two sentences and ask what to do. Then run, in the background, only what they chose:
+5. **If the run stops waiting for the developer** (the output says "aguardando" and suggests a next step), explain why in one or two sentences and ask with options. Then run, in the background, only what they chose:
    - approve the plan: `ORC approve <id>`; reject it: `ORC reject <id> --note "<reason>"`
-   - a run waiting at intake asks to approve the commands in the repository's `.orchestrator/flavor.yaml` for this machine: list them for the user before asking; the same `approve`/`reject` answers it
+   - a run waiting at intake asks to approve the commands in the repository's `.orchestrator/flavor.yaml` for this machine: list them for the developer before asking; the same `approve`/`reject` answers it
    - give guidance to an escalated run: `ORC guide <id> "<their words>"`
    - deliver what exists as a draft: `ORC draft <id>`; stop: `ORC abort <id>`
 
-Never edit files, commit or push yourself in this flow, and never skip the confirmation in step 2: each run spends the user's quota.
+Never edit files of another registered repository (a hook denies it), never commit or push, and never skip the confirmation in step 2: each run spends the developer's quota. A question never starts a run.

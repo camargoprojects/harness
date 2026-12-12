@@ -13,7 +13,7 @@ import { pauseView } from '../ui/src/lib/format.js';
 import { approvalReason, parseProjectFile } from '../src/config/project.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
-import { INTENT_OPTIONS, proposalCard } from '../ui/src/lib/intent.js';
+import { INTENT_OPTIONS, isRepoQuestion, otherRepo, proposalCard, repoLine, repoQuestionView, runRequest } from '../ui/src/lib/intent.js';
 import { gatePath, parseRoute } from '../ui/src/lib/route.js';
 import { composition, contextLine, instructionNote, knowledgeReason, knowledgeType, lessonReason, runContexts } from '../ui/src/lib/context.js';
 import { lessonParts, scopeLabel, splitPatterns } from '../ui/src/lib/lessons.js';
@@ -629,5 +629,61 @@ describe('pause view: the developer picks a way forward, never writes it', () =>
   it('is nothing while the run is not waiting on the developer', () => {
     expect(pauseView({ status: 'running', current_gate: 'execute' })).toBeNull();
     expect(pauseView({ status: 'awaiting_approval', current_gate: 'plan', pause: { kind: 'approval', reason: 'Approve' } })).toBeNull();
+  });
+});
+
+describe('new request: which repository (C2, #41)', () => {
+  const proposal = { pipeline: 'review-only' as const, reason: 'pede uma revisão', ready: true, summary: 's', repo: '/Users/ana/code/diaconia-node', base: 'main', branch: 'feat', target: 'worktree' as const, commits: 0, files: 1, lines: 2 };
+  const question = {
+    ready: false as const,
+    needs: 'repo' as const,
+    summary: 'Em qual repositório devo fazer essa alteração?',
+    options: [
+      { id: 'diaconia-node', name: 'diaconia-node', path: '/Users/ana/code/diaconia-node', remote: 'github.com/ana/diaconia-node' },
+      { id: 'diaconia-angular', name: 'diaconia-angular', path: '/Users/ana/code/diaconia-angular', remote: null },
+    ],
+  };
+
+  it('tells the question from a proposal and shows one button per option, with nothing preselected', () => {
+    expect(isRepoQuestion(question)).toBe(true);
+    expect(isRepoQuestion(proposal)).toBe(false);
+    expect(repoQuestionView(question)).toEqual({
+      title: 'Em qual repositório devo fazer essa alteração?',
+      options: [
+        { id: 'diaconia-node', label: 'diaconia-node', detail: '~/code/diaconia-node', path: '/Users/ana/code/diaconia-node' },
+        { id: 'diaconia-angular', label: 'diaconia-angular', detail: '~/code/diaconia-angular', path: '/Users/ana/code/diaconia-angular' },
+      ],
+      empty: null,
+    });
+    expect(repoQuestionView({ ...question, options: [] }).empty).toBe('Nenhum repositório registrado ainda: informe a pasta em “Outro”.');
+    // A long path keeps its end, where two copies of a repository differ.
+    const deep = { id: 'x', name: 'diaconia-angular', path: '/Users/ana/Documents/projetos/clientes/diaconia/diaconia-angular', remote: null };
+    expect(repoQuestionView({ ...question, options: [deep] }).options[0]!.detail).toBe('…/clientes/diaconia/diaconia-angular');
+  });
+
+  it('takes a full path or a GitHub link in "Outro", saying which one it will do', () => {
+    expect(otherRepo(' /Users/ana/code/loja ')).toEqual({ body: { path: '/Users/ana/code/loja' }, action: 'Usar esta pasta' });
+    expect(otherRepo('https://github.com/ana/loja')).toEqual({ body: { url: 'https://github.com/ana/loja' }, action: 'Clonar e usar' });
+    expect(otherRepo('git@github.com:ana/loja.git')).toMatchObject({ body: { url: 'git@github.com:ana/loja.git' } });
+    for (const text of ['code/loja', '', 'https://gitlab.com/ana/loja']) {
+      expect(otherRepo(text)).toEqual({ error: 'Informe o caminho completo da pasta (começando com /) ou o link do repositório no GitHub.' });
+    }
+  });
+
+  it('names the repository of the proposal and how the request showed it', () => {
+    expect(repoLine(proposal)).toBeNull();
+    expect(repoLine({ ...proposal, repo_id: 'diaconia-node', repo_evidence: { kind: 'name', text: 'diaconia node' } })).toEqual({
+      repo: 'diaconia-node',
+      path: '~/code/diaconia-node',
+      how: 'pelo nome “diaconia node” no pedido',
+    });
+    expect(repoLine({ ...proposal, repo_id: 'diaconia-node', repo_evidence: { kind: 'chosen', text: 'diaconia-node' } })?.how).toBe('escolhido por você');
+    expect(repoLine({ ...proposal, repo_id: 'diaconia-node', repo_evidence: { kind: 'follow_up', text: '0012' } })?.how).toBe('continua o run 0012');
+  });
+
+  it('starts the run with the same choice and never sends the repository path', () => {
+    expect(runRequest(' revisa ', proposal, 'diaconia-node')).toEqual({ prompt: 'revisa', pipeline: 'review-only', chosen: 'diaconia-node', target: 'worktree' });
+    const plan = { ...proposal, pipeline: 'plan-only' as const, target: null, issue: { number: 12, title: 't', url: 'u', criteria: 2 } };
+    expect(runRequest('faça a issue 12 do diaconia-node', plan, undefined, 'full')).toEqual({ prompt: 'faça a issue 12 do diaconia-node', pipeline: 'plan-only', issue: 12, mode: 'full' });
   });
 });

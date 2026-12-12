@@ -8,6 +8,7 @@ import type { Env } from '../src/cli/commands.js';
 import { classifyIntent, proposeRequest } from '../src/cli/intent.js';
 import { buildProgram } from '../src/cli/program.js';
 import { ConfigSchema } from '../src/config/config.js';
+import { addRepo } from '../src/config/repos.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { changedFiles, diffAgainstBase, diffStats, git, reviewTarget, worktreeDiff } from '../src/maestro/workspace.js';
 import { makeRepo, testAuthor } from './helpers/git-repo.js';
@@ -122,9 +123,10 @@ describe('proposeRequest and orc ask', () => {
     writeFileSync(join(repo, 'src', 'a.js'), 'export const a = 2;\n');
     let out = '';
     const e = { ...env(), print: (text: string) => (out += text) };
+    const { id } = addRepo(e.home, repo, e.now()).repo;
     await buildProgram({ run: () => Promise.resolve({ ok: true, stdout: '' }), nodeVersion: '24.0.0', print: e.print, env: () => e })
       .exitOverride()
-      .parseAsync(['node', 'orc', 'ask', 'preciso de uma revisão de código', '--repo', repo, '--json']);
+      .parseAsync(['node', 'orc', 'ask', 'preciso de uma revisão de código', '--chosen', id, '--json']);
     expect(JSON.parse(out)).toMatchObject({ pipeline: 'review-only', target: 'worktree', ready: true });
     expect(e.store.nextRunId()).toBe('0001');
   });

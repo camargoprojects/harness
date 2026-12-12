@@ -17,3 +17,4 @@ paths:
 - Panel API only for this machine (f158167, `src/server/app.ts`) → binds to 127.0.0.1; host and origin checked; every `/api` route needs the session token → `test/server.test.ts`
 - The UI takes only types from `src/` (f158167, `ui/`) → no server, Maestro or runner code ships to the browser → `test/architecture.test.ts`
 - Knowledge map as pure logic (PR #1, `ui/src/lib/knowledge-map.ts`) → no React; tested without a browser → `test/ui-lib.test.ts`
+- Repository picked by the developer in the panel (#41, `ui/src/lib/intent.ts`) → nothing preselected; the question shows up to 3 options and "Outro" (a folder registered with `POST /api/repos`); the run starts with the same choice and the server resolves it again; the environment page checks only the repository picked there → `test/ui-lib.test.ts`

@@ -59,6 +59,30 @@
       "type": "string",
       "minLength": 1
     },
+    "repo_evidence": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "name",
+            "path",
+            "remote",
+            "follow_up",
+            "chosen"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "additionalProperties": false
+    },
     "base": {
       "type": "string",
       "minLength": 1

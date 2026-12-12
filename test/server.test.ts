@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRun, listRuns, type Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
+import { addRepo } from '../src/config/repos.js';
 import type { PlanOutput, Run } from '../src/config/schemas.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { branchDiff, commitAll } from '../src/maestro/workspace.js';
 import type { RunnerOptions, RunnerResult } from '../src/runner/gate-runner.js';
-import { recordRepo } from '../src/cli/panel.js';
 import { createApp, type LessonView } from '../src/server/app.js';
 import { costSummary } from '../src/server/costs.js';
 import { makeRepo, testAuthor } from './helpers/git-repo.js';
@@ -93,6 +93,8 @@ describe('panel server', () => {
   });
 
   const appWith = (extra: Partial<Parameters<typeof createApp>[0]> = {}) => createApp({ env, port: PORT, token: TOKEN, uiDir, pollMs: 10, ...extra });
+  // Panel requests reach only registered repositories, by the developer's choice or evidence in the request.
+  const register = (path: string) => addRepo(home, path, env.now()).repo;
   const call = (app: ReturnType<typeof createApp>, path: string, init: RequestInit & { headers?: Record<string, string> } = {}) =>
     app.request(`http://${HOST}${path}`, { ...init, headers: { host: HOST, 'x-orc-token': TOKEN, ...init.headers } });
   const post = (app: ReturnType<typeof createApp>, path: string, body: unknown) =>
@@ -155,23 +157,28 @@ describe('panel server', () => {
 
   it('starts a run from the panel and drives it in the background', async () => {
     const app = appWith();
-    expect((await post(app, '/api/runs', { repo })).status).toBe(400);
-    const response = await post(app, '/api/runs', { prompt: 'Document the app', repo, pipeline: 'plan-only' });
+    const { id } = register(repo);
+    expect((await post(app, '/api/runs', { chosen: id })).status).toBe(400);
+    const response = await post(app, '/api/runs', { prompt: 'Document the app', chosen: id, pipeline: 'plan-only' });
     expect(response.status).toBe(202);
     const { run_id } = (await response.json()) as Run;
     await until(() => env.store.load(run_id).status === 'succeeded');
     expect(env.store.listArtifacts(run_id)).toContain('plan.md');
   });
 
-  it('starts panel runs in the serve repository when the request names none', async () => {
+  it('starts panel runs only in the repository the developer chose, never in a default one', async () => {
     const started: string[] = [];
     const driveFn = async (_env: Env, runId: string) => (started.push(runId), env.store.load(runId));
-    expect((await post(appWith({ driveFn }), '/api/runs', { prompt: 'x', pipeline: 'plan-only' })).status).toBe(400);
-    const app = appWith({ driveFn, defaultRepo: repo });
-    expect(((await (await call(app, '/api/info')).json()) as { repo: string }).repo).toBe(repo);
-    const response = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only' });
+    const app = appWith({ driveFn });
+    const { id, path } = register(repo);
+    expect(((await (await call(app, '/api/info')).json()) as { repo: string | null }).repo).toBeNull();
+    const refused = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: 'Em qual repositório devo fazer essa alteração?', needs: 'repo', options: [{ id }] });
+    expect(listRuns(env, 10)).toEqual([]);
+    const response = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', chosen: id });
     expect(response.status).toBe(202);
-    expect(env.store.load(started[0]!).repo).toBe(repo);
+    expect(env.store.load(started[0]!)).toMatchObject({ repo: path, repo_evidence: { kind: 'chosen', text: id } });
   });
 
   it('refuses a second run on a busy repository and aborts the active one through its signal', async () => {
@@ -183,8 +190,9 @@ describe('panel server', () => {
           s?.addEventListener('abort', () => resolve(env.store.load(runId)));
         }),
     });
-    const first = (await (await post(app, '/api/runs', { prompt: 'a', repo, pipeline: 'plan-only' })).json()) as Run;
-    expect((await post(app, '/api/runs', { prompt: 'b', repo, pipeline: 'plan-only' })).status).toBe(409);
+    const { id } = register(repo);
+    const first = (await (await post(app, '/api/runs', { prompt: 'a', chosen: id, pipeline: 'plan-only' })).json()) as Run;
+    expect((await post(app, '/api/runs', { prompt: 'b', chosen: id, pipeline: 'plan-only' })).status).toBe(409);
     expect((await post(app, `/api/runs/${first.run_id}/approve`, {})).status).toBe(409);
     expect((await post(app, `/api/runs/${first.run_id}/abort`, {})).status).toBe(202);
     expect(signal?.aborted).toBe(true);
@@ -223,17 +231,18 @@ describe('panel server', () => {
   it('turns a typed request into a proposal and starts the confirmed review of uncommitted work', async () => {
     const started: string[] = [];
     const driveFn = async (_env: Env, runId: string) => (started.push(runId), env.store.load(runId));
-    expect((await post(appWith(), '/api/intent', { prompt: 'preciso de uma revisão de código' })).status).toBe(400);
-    const app = appWith({ driveFn, defaultRepo: repo });
+    expect(await (await post(appWith(), '/api/intent', { prompt: 'preciso de uma revisão de código' })).json()).toMatchObject({ ready: false, needs: 'repo', options: [] });
+    const { id } = register(repo);
+    const app = appWith({ driveFn });
     expect((await post(app, '/api/intent', { prompt: '' })).status).toBe(400);
     expect((await app.request(`http://${HOST}/api/intent`, { method: 'POST', headers: { host: HOST } })).status).toBe(401);
 
     writeFileSync(join(repo, 'README.md'), '# app\n\nUncommitted.\n');
-    const proposal = (await (await post(app, '/api/intent', { prompt: 'preciso de uma revisão de código' })).json()) as Record<string, unknown>;
+    const proposal = (await (await post(app, '/api/intent', { prompt: 'preciso de uma revisão de código', chosen: id })).json()) as Record<string, unknown>;
     expect(proposal).toMatchObject({ pipeline: 'review-only', target: 'worktree', ready: true });
     expect(started).toEqual([]);
 
-    const response = await post(app, '/api/runs', { prompt: 'preciso de uma revisão de código', pipeline: 'review-only', target: 'worktree' });
+    const response = await post(app, '/api/runs', { prompt: 'preciso de uma revisão de código', chosen: id, pipeline: 'review-only', target: 'worktree' });
     expect(response.status).toBe(202);
     const run = env.store.load(started[0]!);
     expect(run.target).toBe('worktree');
@@ -286,25 +295,30 @@ describe('panel server', () => {
     expect(after.map((l) => l.meta.status)).toEqual(['active', 'retired']);
   });
 
-  it('offers the known repositories, proposes only in one of them, and serves the doctor checklist', async () => {
+  it('offers the registered repositories, proposes only in one of them, and serves the doctor checklist', async () => {
     const other = makeRepo({ 'package.json': '{}' });
     try {
-      recordRepo(home, other, new Date('2026-12-10T10:00:00Z'));
-      createRun(env, { prompt: 'x', repo, pipeline: 'plan-only' });
+      const mine = addRepo(home, repo, new Date('2026-12-10T09:00:00Z')).repo;
+      const theirs = addRepo(home, other, new Date('2026-12-10T10:00:00Z')).repo;
+      createRun(env, { prompt: 'x', repo: mine.path, pipeline: 'plan-only' });
       const checks = async (target?: string) => [{ name: 'gitleaks', ok: false, detail: `não encontrado (${target})`, fix: 'brew install gitleaks' }];
       const app = appWith({ checks });
-      const info = (await (await call(app, '/api/info')).json()) as { repo: string; repos: string[]; details: { via: string }[] };
-      expect(info.repo).toBe(repo);
-      expect(info.repos).toEqual([repo, other]);
+      const info = (await (await call(app, '/api/info')).json()) as { repo: string | null; repos: string[]; details: { via: string }[] };
+      expect(info.repo).toBeNull();
+      expect(info.repos).toEqual([mine.path, theirs.path]);
       expect(info.details.map((d) => d.via)).toEqual(['run', 'session']);
 
       expect((await post(app, '/api/intent', { prompt: 'revisa meu código', repo: '/etc' })).status).toBe(400);
-      const proposal = (await (await post(app, '/api/intent', { prompt: 'revisa meu código', repo: other })).json()) as { repo: string };
-      expect(proposal.repo).toBe(other);
+      const proposal = (await (await post(app, '/api/intent', { prompt: 'revisa meu código', chosen: theirs.id })).json()) as { repo: string };
+      expect(proposal.repo).toBe(theirs.path);
 
-      const doctor = (await (await call(app, '/api/doctor')).json()) as { repo: string; checks: { name: string; detail: string }[] };
-      expect(doctor.repo).toBe(repo);
-      expect(doctor.checks).toEqual([{ name: 'gitleaks', ok: false, detail: `não encontrado (${repo})`, fix: 'brew install gitleaks' }]);
+      const machine = (await (await call(app, '/api/doctor')).json()) as { repo: string | null; checks: { name: string; detail: string }[] };
+      expect(machine.repo).toBeNull();
+      expect(machine.checks).toEqual([{ name: 'gitleaks', ok: false, detail: 'não encontrado (undefined)', fix: 'brew install gitleaks' }]);
+      expect((await call(app, '/api/doctor?repo=/etc')).status).toBe(400);
+      const doctor = (await (await call(app, `/api/doctor?repo=${mine.id}`)).json()) as { repo: string; checks: { name: string; detail: string }[] };
+      expect(doctor.repo).toBe(mine.path);
+      expect(doctor.checks).toEqual([{ name: 'gitleaks', ok: false, detail: `não encontrado (${mine.path})`, fix: 'brew install gitleaks' }]);
       let calls = 0;
       const counted = appWith({ checks: async () => (calls++, []) });
       await call(counted, '/api/doctor');
@@ -324,8 +338,8 @@ describe('panel server', () => {
       expect((await call(stoppable, '/api/shutdown', { method: 'POST', headers: { 'x-orc-token': 'wrong' } })).status).toBe(401);
       expect((await post(appWith(), '/api/shutdown', {})).status).toBe(501);
       expect((await post(app, '/api/project/adopt', { repo: '/etc', mode: 'machine' })).status).toBe(400);
-      expect((await post(app, '/api/project/adopt', { repo: other, mode: 'everyone' })).status).toBe(400);
-      expect(((await (await post(app, '/api/project/adopt', { repo: other, mode: 'machine' })).json()) as { branch: string | null }).branch).toBeNull();
+      expect((await post(app, '/api/project/adopt', { repo: theirs.id, mode: 'everyone' })).status).toBe(400);
+      expect(((await (await post(app, '/api/project/adopt', { repo: theirs.id, mode: 'machine' })).json()) as { branch: string | null }).branch).toBeNull();
     } finally {
       rmSync(other, { recursive: true, force: true });
     }
@@ -341,22 +355,23 @@ describe('panel server', () => {
     write('.orchestrator/knowledge/broken/base.yaml', 'id: broken\n');
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: repo });
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'knowledge'], { cwd: repo });
-    const app = appWith({ defaultRepo: repo });
+    const app = appWith();
+    const { id, path } = register(repo);
 
     expect((await app.request(`http://${HOST}/api/knowledge`, { headers: { host: HOST } })).status).toBe(401);
     expect((await call(app, '/api/knowledge?repo=/etc')).status).toBe(400);
-    const catalog = (await (await call(app, `/api/knowledge?repo=${encodeURIComponent(repo)}`)).json()) as {
+    const catalog = (await (await call(app, `/api/knowledge?repo=${id}`)).json()) as {
       repo: string;
       bases: { id: string; default: boolean; gates: string[]; entries: number; tokens: number }[];
       problems: { path: string }[];
     };
-    expect(catalog.repo).toBe(repo);
+    expect(catalog.repo).toBe(path);
     expect(catalog.bases.map((b) => [b.id, b.default, b.gates, b.entries])).toEqual([['doacao', true, ['plan', 'review'], 1]]);
     expect(catalog.problems.map((p) => p.path)).toEqual(['.orchestrator/knowledge/broken/base.yaml']);
 
-    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: 'doacao', gate: 'deliver' }] })).status).toBe(400);
-    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: '../etc', gate: 'plan' }] })).status).toBe(400);
-    const refused = await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', knowledge: [{ base: 'broken', gate: 'plan' }] });
+    expect((await post(app, '/api/runs', { prompt: 'x', chosen: id, pipeline: 'plan-only', knowledge: [{ base: 'doacao', gate: 'deliver' }] })).status).toBe(400);
+    expect((await post(app, '/api/runs', { prompt: 'x', chosen: id, pipeline: 'plan-only', knowledge: [{ base: '../etc', gate: 'plan' }] })).status).toBe(400);
+    const refused = await post(app, '/api/runs', { prompt: 'x', chosen: id, pipeline: 'plan-only', knowledge: [{ base: 'broken', gate: 'plan' }] });
     expect(refused.status).toBe(400);
     expect(((await refused.json()) as { error: string }).error).toContain('não declarada');
     expect(listRuns(env, 10)).toEqual([]);
@@ -368,14 +383,15 @@ describe('panel server', () => {
       if (args[0] !== 'issue') throw new Error('unexpected gh call');
       return JSON.stringify({ number: 12, title: 'Cliente da API', url: 'https://github.com/o/r/issues/12', body: '## Critérios de aceite\n- a\n- b\n', state });
     };
-    const app = appWith({ defaultRepo: repo });
+    const app = appWith();
+    const { id } = register(repo);
 
-    const proposal = (await (await post(app, '/api/intent', { prompt: 'faça a issue 12' })).json()) as { ready: boolean; issue: { number: number; criteria: number } };
+    const proposal = (await (await post(app, '/api/intent', { prompt: 'faça a issue 12', chosen: id })).json()) as { ready: boolean; issue: { number: number; criteria: number } };
     expect(proposal).toMatchObject({ ready: true, issue: { number: 12, criteria: 2 } });
 
-    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', issue: 'abc' })).status).toBe(400);
+    expect((await post(app, '/api/runs', { prompt: 'x', chosen: id, pipeline: 'plan-only', issue: 'abc' })).status).toBe(400);
     state = 'CLOSED';
-    const refused = await post(app, '/api/runs', { prompt: 'faça a issue 12', pipeline: 'plan-only', issue: 12 });
+    const refused = await post(app, '/api/runs', { prompt: 'faça a issue 12', chosen: id, pipeline: 'plan-only', issue: 12 });
     expect(refused.status).toBe(400);
     expect(((await refused.json()) as { error: string }).error).toBe('A issue #12 já está fechada.');
     expect(listRuns(env, 10)).toEqual([]);

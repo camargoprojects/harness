@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { PipelineId, Proposal } from '../../../src/cli/intent.js';
-import type { KnownRepo } from '../../../src/cli/panel.js';
+import { useState, type FormEvent } from 'react';
+import type { PipelineId, Proposal, RepoQuestion } from '../../../src/cli/intent.js';
 import { api, type NewRun } from '../api';
 import { Button, ErrorNote, Link, inputClass } from '../components';
 import { navigate, usePolling } from '../hooks';
-import { checkSummary, repoChoices, repoOrigin, shortPath } from '../lib/environment';
-import { INTENT_OPTIONS, proposalCard } from '../lib/intent';
+import { checkSummary } from '../lib/environment';
+import { INTENT_OPTIONS, isRepoQuestion, otherRepo, proposalCard, repoLine, repoQuestionView, runRequest, type IntentAnswer } from '../lib/intent';
 import { runPath } from '../lib/route';
 
 const EXAMPLES = ['preciso de uma revisão de código', 'adiciona paginação em /users', 'como eu faria para trocar o ORM?'];
@@ -26,6 +25,7 @@ function ProposalCard({ proposal, busy, onPick, onRun, onEdit }: {
   onEdit: () => void;
 }) {
   const card = proposalCard(proposal);
+  const where = repoLine(proposal);
   const [mode, setMode] = useState('');
   return (
     <section aria-label="Entendi" className="space-y-4 rounded-xl border border-line-strong bg-panel p-5">
@@ -38,6 +38,16 @@ function ProposalCard({ proposal, busy, onPick, onRun, onEdit }: {
         <span className="text-[15px] font-semibold">{card.headline}</span>
         <span className="ml-auto text-[12px] text-fg-subtle">{proposal.reason}</span>
       </div>
+
+      {where && (
+        <p className="text-[13px] text-fg-muted">
+          Em <span className="font-medium text-fg">{where.repo}</span>{' '}
+          <span title={proposal.repo} className="font-mono text-[12px] text-fg-subtle">
+            {where.path}
+          </span>{' '}
+          · {where.how}
+        </p>
+      )}
 
       <div role="group" aria-label="Tipo de trabalho" className="flex flex-wrap gap-2">
         {INTENT_OPTIONS.map((option) => (
@@ -107,10 +117,86 @@ function ProposalCard({ proposal, busy, onPick, onRun, onEdit }: {
   );
 }
 
-function NewRequest({ repo }: { repo: string | undefined }) {
-  const ready = !!repo;
+// Asked when nothing in the request shows the repository: one button per option and "Outro", nothing preselected.
+function RepoQuestionCard({ question, busy, onChoose, onRegister }: {
+  question: RepoQuestion;
+  busy: boolean;
+  onChoose: (id: string) => void;
+  onRegister: (body: { path: string } | { url: string }) => Promise<void>;
+}) {
+  const view = repoQuestionView(question);
+  const [other, setOther] = useState(!view.options.length);
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string>();
+  const typed = otherRepo(text);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if ('error' in typed) return setError(typed.error);
+    setError(undefined);
+    onRegister(typed.body).catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+  };
+  return (
+    <section aria-label="Repositório" className="space-y-4 rounded-xl border border-line-strong bg-panel p-5">
+      <div className="flex items-center gap-2.5">
+        <span className="inline-flex size-5 items-center justify-center rounded-full bg-warn/15 text-warn">
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+            <path d="M12 7v6M12 17h.01" />
+          </svg>
+        </span>
+        <span className="text-[15px] font-semibold">{view.title}</span>
+      </div>
+      {view.empty && <p className="text-[14px] text-fg-muted">{view.empty}</p>}
+      <div role="group" aria-label="Repositórios" className="flex flex-wrap gap-2">
+        {view.options.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            title={option.path}
+            disabled={busy}
+            onClick={() => onChoose(option.id)}
+            className="max-w-[260px] rounded-lg border border-line-strong px-3 py-2 text-left transition hover:border-accent hover:bg-raised"
+          >
+            <span className="block truncate font-medium text-fg">{option.label}</span>
+            <span className="block truncate font-mono text-[11px] text-fg-subtle">{option.detail}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-expanded={other}
+          disabled={busy}
+          onClick={() => setOther((open) => !open)}
+          className={`rounded-lg border px-3 py-2 text-left transition ${other ? 'border-accent bg-accent-soft text-accent' : 'border-line-strong text-fg-muted hover:bg-raised'}`}
+        >
+          <span className="block font-medium">Outro</span>
+          <span className="block text-[11px] text-fg-subtle">uma pasta ou um link do GitHub</span>
+        </button>
+      </div>
+      {other && (
+        <form onSubmit={submit} className="flex items-center gap-2">
+          <label className="flex-1">
+            <span className="sr-only">Pasta ou link do repositório</span>
+            <input
+              className={`${inputClass} font-mono text-[13px]`}
+              placeholder="/Users/voce/projetos/repositorio ou https://github.com/dono/repositorio"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </label>
+          <Button kind="primary" type="submit" disabled={busy || !text.trim()}>
+            {'action' in typed ? typed.action : 'Usar'}
+          </Button>
+        </form>
+      )}
+      <ErrorNote message={error} />
+    </section>
+  );
+}
+
+function NewRequest() {
   const [prompt, setPrompt] = useState('');
-  const [proposal, setProposal] = useState<Proposal>();
+  const [answer, setAnswer] = useState<IntentAnswer>();
+  // The repository picked in the question card; a new text asks again.
+  const [chosen, setChosen] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -125,20 +211,27 @@ function NewRequest({ repo }: { repo: string | undefined }) {
       setBusy(false);
     }
   };
-  // Nothing runs here: the server only reads git and answers what it would do.
-  const understand = (pipeline?: PipelineId) =>
-    attempt(async () => setProposal(await api.intent({ prompt: prompt.trim(), ...(repo ? { repo } : {}), ...(pipeline ? { pipeline } : {}) })));
+  const edit = (text: string) => (setPrompt(text), setAnswer(undefined), setChosen(undefined));
+  const ask = async (pick: string | undefined, pipeline?: PipelineId) => {
+    setAnswer(await api.intent({ prompt: prompt.trim(), ...(pick ? { chosen: pick } : {}), ...(pipeline ? { pipeline } : {}) }));
+    setChosen(pick);
+  };
+  // Nothing runs here: the server only reads git and answers what it would do, or asks for the repository.
+  const understand = (pipeline?: PipelineId) => attempt(() => ask(chosen, pipeline));
+  const choose = (id: string) => attempt(() => ask(id));
+  // Errors stay in the question card, next to the folder or link typed.
+  const register = async (body: { path: string } | { url: string }) => {
+    setBusy(true);
+    try {
+      await ask((await api.addRepo(body)).id);
+    } finally {
+      setBusy(false);
+    }
+  };
   const run = (mode: NewRun['mode']) =>
     attempt(async () => {
-      if (!proposal) return;
-      const created = await api.create({
-        prompt: prompt.trim(),
-        repo: proposal.repo,
-        pipeline: proposal.pipeline,
-        ...(proposal.target ? { target: proposal.target } : {}),
-        ...(proposal.issue ? { issue: proposal.issue.number } : {}),
-        ...(mode ? { mode } : {}),
-      });
+      if (!answer || isRepoQuestion(answer)) return;
+      const created = await api.create(runRequest(prompt, answer, chosen, mode));
       navigate(runPath(created.run_id));
     });
 
@@ -155,9 +248,9 @@ function NewRequest({ repo }: { repo: string | undefined }) {
           <textarea
             className={`${inputClass} rounded-xl px-4 py-3 text-[15px]`}
             rows={3}
-            placeholder="Ex.: preciso de uma revisão de código"
+            placeholder="Ex.: preciso de uma revisão de código no diaconia-node"
             value={prompt}
-            onChange={(e) => (setPrompt(e.target.value), setProposal(undefined))}
+            onChange={(e) => edit(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(e);
             }}
@@ -169,74 +262,28 @@ function NewRequest({ repo }: { repo: string | undefined }) {
             <button
               key={example}
               type="button"
-              onClick={() => (setPrompt(example), setProposal(undefined))}
+              onClick={() => edit(example)}
               className="h-7 rounded-lg border border-line-strong px-2.5 text-fg-muted hover:bg-raised"
             >
               {example}
             </button>
           ))}
-          {!proposal && (
+          {!answer && (
             <span className="ml-auto">
-              <Button kind="primary" type="submit" disabled={busy || !ready || !prompt.trim()}>
+              <Button kind="primary" type="submit" disabled={busy || !prompt.trim()}>
                 Continuar
               </Button>
             </span>
           )}
         </div>
       </form>
-      {proposal && <ProposalCard proposal={proposal} busy={busy} onPick={(p) => void understand(p)} onRun={(m) => void run(m)} onEdit={() => setProposal(undefined)} />}
+      {answer &&
+        (isRepoQuestion(answer) ? (
+          <RepoQuestionCard question={answer} busy={busy} onChoose={(id) => void choose(id)} onRegister={register} />
+        ) : (
+          <ProposalCard proposal={answer} busy={busy} onPick={(p) => void understand(p)} onRun={(m) => void run(m)} onEdit={() => setAnswer(undefined)} />
+        ))}
       <ErrorNote message={error} />
-    </div>
-  );
-}
-
-function RepoPicker({ repos, value, onChange }: { repos: KnownRepo[]; value: KnownRepo; onChange: (path: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => box.current?.contains(e.target as Node) || setOpen(false);
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
-  const now = new Date();
-  return (
-    <div ref={box} className="relative flex items-center gap-2 text-fg-muted">
-      Em
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        title={value.path}
-        className={`inline-flex h-7 items-center gap-2 rounded-lg border bg-surface px-2.5 font-medium text-fg ${open ? 'border-accent' : 'border-line-strong hover:border-accent'}`}
-      >
-        <span className="max-w-[420px] truncate">{value.name}</span>
-        <span className="text-fg-subtle">▾</span>
-      </button>
-      {open && (
-        <div className="absolute top-9 left-6 z-10 w-[520px] rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl">
-          <div className="max-h-80 overflow-y-auto">
-          {repos.map((r) => (
-            <button
-              key={r.path}
-              type="button"
-              onClick={() => (onChange(r.path), setOpen(false))}
-              className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ${r.path === value.path ? 'bg-raised' : 'hover:bg-raised'}`}
-            >
-              <span className="text-accent">{r.path === value.path ? '✓' : ''}</span>
-              <span className="min-w-0">
-                <span className="block truncate font-medium text-fg">{r.name}</span>
-                <span className="block truncate font-mono text-[11px] text-fg-subtle">{shortPath(r.path)}</span>
-              </span>
-              <span className="text-[11px] whitespace-nowrap text-fg-subtle">{repoOrigin(r, now)}</span>
-            </button>
-          ))}
-          </div>
-          <p className="mx-1 mt-1.5 border-t border-line px-1 pt-2 pb-0.5 text-[11px] text-fg-subtle">
-            Aparecem aqui os repositórios onde você abriu o Claude Code ou rodou algo.
-          </p>
-        </div>
-      )}
     </div>
   );
 }
@@ -269,26 +316,16 @@ function BlockingNotice() {
 }
 
 export function RunsView() {
-  const { data: info } = usePolling(api.info, 0, []);
-  const [chosen, setChosen] = useState<string>();
-  const choices = info ? repoChoices(info, new Date()) : [];
-  const current = choices.find((r) => r.path === chosen) ?? choices[0];
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-3xl px-6 py-12">
         <BlockingNotice />
         <h1 className="text-[22px] font-semibold">O que você precisa?</h1>
-        <p className="mt-1 text-fg-muted">
-          Escreva como falaria com alguém do time. O harness entende o tipo de trabalho e mostra o que vai fazer antes de gastar cota.
+        <p className="mt-1 mb-4 text-fg-muted">
+          Escreva como falaria com alguém do time, dizendo o repositório (ou o harness pergunta). Ele entende o tipo de trabalho e mostra o que vai
+          fazer antes de gastar cota.
         </p>
-        <div className="mt-4 mb-4 text-[13px]">
-          {current && info ? (
-            <RepoPicker repos={choices} value={current} onChange={setChosen} />
-          ) : info ? (
-            <span className="text-warn">Nenhum repositório ainda: abra o Claude Code dentro de um repositório e ele aparece aqui.</span>
-          ) : null}
-        </div>
-        <NewRequest key={current?.path} repo={current?.path} />
+        <NewRequest />
       </div>
     </div>
   );
