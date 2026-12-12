@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Finding, OrcEvent, Run } from '../src/config/schemas.js';
 import { parsePipeline } from '../src/maestro/pipeline.js';
 import { activity, duration, type GateBlock } from '../ui/src/lib/activity.js';
@@ -639,5 +639,21 @@ describe('knowledge map', () => {
     expect(knowledgeSummary(mixed, [{ base: 'tests', gate: 'review' }, ...defaultEdges(catalog)])).toBe(
       '3 bases ligadas · 1 adicionada',
     );
+  });
+
+  it('asks the server for the catalog, encoding the repo in the query', async () => {
+    const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ repo: '/x', bases: [] }), { status: 200 }));
+    vi.stubGlobal('document', { querySelector: () => null });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { api } = await import('../ui/src/api.js');
+      await expect(api.knowledge('/a b/c')).resolves.toEqual({ repo: '/x', bases: [] });
+      expect(fetchMock.mock.calls[0]![0]).toBe('/api/knowledge?repo=%2Fa%20b%2Fc');
+      expect(fetchMock.mock.calls[0]![1]!.method).toBeUndefined();
+      await api.knowledge();
+      expect(fetchMock.mock.calls[1]![0]).toBe('/api/knowledge');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
