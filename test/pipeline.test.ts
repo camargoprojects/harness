@@ -341,6 +341,35 @@ describe('pipeline end to end (simulated Claude, real git and checks)', () => {
     expect(final.gates.plan).toMatchObject({ status: 'succeeded', attempts: 2 });
   });
 
+  it('a failed setup runs again when the run resumes, so the executor never gets a worktree without dependencies', async () => {
+    const flag = join(home, 'cache-fixed');
+    const setup = join(harness, 'setup.mjs');
+    writeFileSync(
+      setup,
+      `import { existsSync, writeFileSync } from 'node:fs';
+if (!existsSync(${JSON.stringify(flag)})) { console.error('EACCES: permission denied'); process.exit(1); }
+writeFileSync('.setup-ok', '');
+`,
+    );
+    const flavorFile = join(harness, 'flavors', 'testflavor', 'flavor.yaml');
+    writeFileSync(flavorFile, `${readFileSync(flavorFile, 'utf8')}\nsetup: [[node, ${JSON.stringify(setup)}]]\n`);
+
+    const e = env({ planner: () => ({ output: plan }), executor: (o) => (write(o, GOOD), { output: done() }), reviewer: () => ({ output: passReview }) });
+    const run = createRun(e, { prompt: 'Add health endpoint', repo, mode: 'standard' });
+    const failed = await drive(e, run.run_id);
+    expect(failed).toMatchObject({ status: 'failed', current_gate: 'intake' });
+    expect(failed.error).toMatch(/Setup command failed.*EACCES/s);
+    expect(failed.setup_done).toBeUndefined();
+
+    writeFileSync(flag, '');
+    resume(e, run.run_id);
+    const final = await drive(e, run.run_id);
+    expect(final.gates.intake).toMatchObject({ status: 'succeeded', attempts: 2 });
+    expect(final.setup_done).toBe(true);
+    expect(existsSync(join(final.worktree, '.setup-ok'))).toBe(true);
+    expect(calls.some((c) => c.agent === 'executor')).toBe(true);
+  });
+
   it('a gate that hits its budget pauses the run instead of failing it', async () => {
     const e = env({ planner: () => ({ output: undefined, ok: false, subtype: 'error_max_budget_usd' }) });
     const run = createRun(e, { prompt: 'Add health endpoint', repo, mode: 'standard' });

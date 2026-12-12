@@ -232,6 +232,8 @@ export const RunSchema = z.object({
   base: nonEmpty,
   branch: nonEmpty,
   worktree: nonEmpty,
+  // The flavor's setup (e.g. npm ci) finished in the worktree; set by intake.
+  setup_done: z.boolean().optional(),
   // What a review-only run looks at; absent means "commits".
   target: ReviewTargetSchema.optional(),
   harness_sha: nonEmpty.optional(),

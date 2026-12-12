@@ -14,15 +14,18 @@ export function intakeGate(deps: GateDeps): GateHandler {
     const { run, store } = ctx;
     const request = parseArtifact(RequestSchema, store.readArtifact(run.run_id, 'request.json'), 'request.json');
 
-    if (!existsSync(run.worktree)) {
-      createWorktree(run.repo, run.worktree, run.branch, run.base);
-      for (const argv of ctx.def.setup ? deps.flavor.setup : []) {
+    if (!existsSync(run.worktree)) createWorktree(run.repo, run.worktree, run.branch, run.base);
+    // Marked only after every command passed: a retry after a failed or interrupted setup runs it again,
+    // instead of handing the executor a worktree without its dependencies.
+    if (ctx.def.setup && !run.setup_done) {
+      for (const argv of deps.flavor.setup) {
         const out = await runCommandIn(run.worktree, argv, SETUP_TIMEOUT_MS);
         if (out.exitCode !== 0) {
           const detail = (out.stderr || out.stdout).trim().split('\n').slice(-10).join('\n');
           throw new Error(`Setup command failed: ${argv.join(' ')}\n${detail}`);
         }
       }
+      run.setup_done = true;
     }
 
     const { mode, reason, source, outcome } = await decideMode(ctx, deps, request);

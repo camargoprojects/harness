@@ -347,6 +347,15 @@ Itens já listados acima; esta é a ordem sugerida:
 - [x] Painel sempre disponível sem `orc serve` manual e `orc doctor` como checklist no painel (M2-15)
 - U2 (gitleaks e gh): sem o gitleaks o check `secrets` dá "command not found" e nenhum run que muda código fica verde
 
+### Falhas que o harness resolve sozinho (combinado em 2026-12-12)
+
+Origem: o run 0001 (K2/R1, primeiro run do harness nele mesmo) parou no execute com um motivo técnico em inglês e um campo de texto livre, e o dev não sabia o que fazer. Causa: o `npm ci` falhou no intake (`EACCES` no `~/.npm`), a nova tentativa pulou a preparação porque o worktree já existia e o executor ficou sem `node_modules`. O executor acertou ao parar; o erro foi do harness. Regra: falha de ambiente o código resolve sozinho (lista fechada de remédios, nunca improviso do modelo); falha de código já tem o ciclo de fix; só decisão de verdade chega ao dev, em português e com ações.
+
+- [x] A — Preparação refeita até dar certo: `run.setup_done` só é marcado depois de todos os comandos de setup passarem; uma nova tentativa do intake roda o setup de novo (teste em `pipeline.test.ts`)
+- [ ] B — Remédios automáticos de ambiente, lista fechada em código: faltou `node_modules` (executor bloqueado por dependência) → o Maestro refaz o setup uma vez antes de chamar o dev; `EACCES` no cache do npm → setup com cache próprio do harness (`~/.orchestrator/cache/npm`), o que dispensa o U3; ferramenta fora do PATH do VS Code → procurar também em `/opt/homebrew/bin` e `/usr/local/bin` (painel e doctor)
+- [ ] C — Parada para humano legível: motivo em pt-BR por categoria (ambiente, código, escopo, orçamento), o que o harness já tentou, 1 ou 2 botões de ação concretos; o detalhe técnico recolhido
+- [ ] D — Memória de ambiente da máquina (`~/.orchestrator`): sintoma → remédio que funcionou; na repetição o remédio é aplicado direto e o painel avisa "o harness resolveu sozinho: X". Bug do harness não vira memória, vira correção com teste
+
 ### M3 — Contexto no repositório
 
 - [x] `.orchestrator/flavor.yaml` no repositório alvo (`ProjectFileSchema`, estrito): `extends` (flavor base do motor; vence a detecção), `requires` (faixa de versão do motor, ex. `">=0.1.0 <0.3.0"`), `commands` (`build`, `test`, `test_file` e `lint_file` com `{file}`), `checks` extras (parsers da lista fechada), `test_globs` e `permissions.deny` extras. Lido uma vez, na criação do run, do commit base (`git show`), e gravado no artefato `project.json` com o hash
@@ -617,3 +626,4 @@ Um Markdown curto por entrada, versionado no repositório do flavor de produto e
 | 2026-12-11 | M5-K planejado: mapa de conhecimento por run (opção B), com escolha por etapa antes do run, mapa do que entrou depois do run, sugestão pelo pedido e fontes MCP externas; 8 fatias (K0–K7). Protótipos A–D no canvas |
 | 2026-12-11 | M5-K0: base de conhecimento em `.orchestrator/knowledge` lida na base do run (`knowledge.json`), seleção por etapa com teto, executor só com as entradas citadas pelo plano, seção consultiva no prompt, aba Contexto e item no Ambiente |
 | 2026-12-11 | M5-K1: escolha de bases por run (ligações base → etapa no pedido, validadas antes de criar o run), origem e bases desligadas no `knowledge.json`, catálogo em `GET /api/knowledge` |
+| 2026-12-12 | Run 0001 travou por falha de ambiente. Corrigido: o setup do intake roda de novo numa nova tentativa (`setup_done`). Planejadas as fatias B–D: remédios automáticos de ambiente, parada para humano em pt-BR com ações e memória de ambiente |
