@@ -18,6 +18,17 @@ import { composition, contextLine, instructionNote, knowledgeReason, knowledgeTy
 import { lessonParts, scopeLabel, splitPatterns } from '../ui/src/lib/lessons.js';
 import type { ContextReport } from '../src/gates/llm.js';
 import { checkSummary, checkViews, repoChoices, repoOrigin, shortPath, sinceLabel } from '../ui/src/lib/environment.js';
+import {
+  MAX_KNOWLEDGE_TOKENS,
+  baseOrigin,
+  defaultEdges,
+  mapLayout,
+  requestKnowledge,
+  stageLoad,
+  toggleEdge,
+  trayBases,
+} from '../ui/src/lib/knowledge-map.js';
+import { MAX_KNOWLEDGE_TOKENS as SERVER_MAX_KNOWLEDGE_TOKENS, type KnowledgeCatalog } from '../src/knowledge/knowledge.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const pipeline = (id: string) => parsePipeline(readFileSync(join(root, 'pipelines', `${id}.yaml`), 'utf8'));
@@ -471,5 +482,123 @@ describe('project approval label', () => {
     const reason = approvalReason(parseProjectFile('commands:\n  build: [npm, run, build]\nchecks:\n  - {id: e2e, run: [npm, run, e2e], parser: exit-code}\n'));
     expect(projectApprovalCommands({ current_gate: 'intake', pause: { kind: 'approval', reason } })).toEqual(['build: npm run build', 'check e2e: npm run e2e']);
     expect(projectApprovalCommands({ current_gate: 'execute', pause: { kind: 'approval', reason } })).toBeNull();
+  });
+});
+
+describe('knowledge map', () => {
+  const catalog: KnowledgeCatalog = {
+    ref: 'abc',
+    problems: [],
+    bases: [
+      { id: 'arch', title: 'Arquitetura', owner: 'time', reviewed_at: '2026-12-01', default: true, gates: ['plan', 'review'], entries: 1, tokens: 1000 },
+      { id: 'style', title: 'Estilo', owner: 'time', reviewed_at: '2026-12-01', default: true, gates: ['execute'], entries: 1, tokens: 2500 },
+      { id: 'security', title: 'Segurança', owner: 'time', reviewed_at: '2026-12-01', default: false, gates: ['review'], entries: 1, tokens: 2500 },
+    ],
+  };
+  const sec = { base: 'security', gate: 'review' } as const;
+
+  it('starts from the default bases, one edge per declared gate', () => {
+    expect(defaultEdges(catalog)).toEqual([
+      { base: 'arch', gate: 'plan' },
+      { base: 'arch', gate: 'review' },
+      { base: 'style', gate: 'execute' },
+    ]);
+  });
+
+  it('toggles an edge without duplicating it or changing the input', () => {
+    const edges = defaultEdges(catalog);
+    const added = toggleEdge(edges, sec);
+    expect(added).toEqual([...edges, sec]);
+    expect(toggleEdge(added, sec)).toEqual(edges);
+    expect(toggleEdge(edges, { base: 'arch', gate: 'plan' })).toEqual([
+      { base: 'arch', gate: 'review' },
+      { base: 'style', gate: 'execute' },
+    ]);
+    expect(toggleEdge(added, sec).filter((e) => e.base === 'security')).toEqual([]);
+    expect(edges).toEqual(defaultEdges(catalog));
+    expect(added).not.toBe(edges);
+  });
+
+  it('lists the bases with no edge in the tray', () => {
+    const edges = defaultEdges(catalog);
+    expect(trayBases(catalog, edges).map((b) => b.id)).toEqual(['security']);
+    expect(trayBases(catalog, edges.filter((e) => e.base !== 'style')).map((b) => b.id)).toEqual(['style', 'security']);
+  });
+
+  it('tells how each base is linked: default, changed, added or off', () => {
+    const edges = defaultEdges(catalog);
+    expect(baseOrigin(catalog, edges, 'arch')).toBe('default');
+    expect(baseOrigin(catalog, [...edges].reverse(), 'arch')).toBe('default');
+    expect(baseOrigin(catalog, [{ base: 'arch', gate: 'plan' }], 'arch')).toBe('changed');
+    expect(baseOrigin(catalog, edges, 'style')).toBe('default');
+    expect(baseOrigin(catalog, edges.filter((e) => e.base !== 'style'), 'style')).toBe('off');
+    expect(baseOrigin(catalog, [...edges, sec], 'security')).toBe('added');
+    expect(baseOrigin(catalog, edges, 'security')).toBe('off');
+  });
+
+  it('sums the tokens of the bases linked to each gate and flags the ones over the cap', () => {
+    const edges = [...defaultEdges(catalog), sec];
+    expect(stageLoad(catalog, edges)).toEqual([
+      { gate: 'plan', tokens: 1000, cap: MAX_KNOWLEDGE_TOKENS, over: false },
+      { gate: 'execute', tokens: 2500, cap: MAX_KNOWLEDGE_TOKENS, over: false },
+      { gate: 'review', tokens: 3500, cap: MAX_KNOWLEDGE_TOKENS, over: true },
+    ]);
+    expect(stageLoad(catalog, [{ base: 'arch', gate: 'plan' }, { base: 'arch', gate: 'plan' }])[0]!.tokens).toBe(1000);
+  });
+
+  it('keeps the panel cap equal to the server cap', () => {
+    expect(MAX_KNOWLEDGE_TOKENS).toBe(SERVER_MAX_KNOWLEDGE_TOKENS);
+    expect(stageLoad(catalog, [])[0]!.cap).toBe(SERVER_MAX_KNOWLEDGE_TOKENS);
+  });
+
+  it('asks the server only for the map that differs from the defaults, sorted by base then gate', () => {
+    const edges = defaultEdges(catalog);
+    expect(requestKnowledge(catalog, edges)).toBeUndefined();
+    expect(requestKnowledge(catalog, [...edges].reverse())).toBeUndefined();
+    expect(requestKnowledge(catalog, [{ base: 'style', gate: 'execute' }, { base: 'security', gate: 'review' }, { base: 'arch', gate: 'review' }, { base: 'arch', gate: 'plan' }])).toEqual([
+      { base: 'arch', gate: 'plan' },
+      { base: 'arch', gate: 'review' },
+      { base: 'security', gate: 'review' },
+      { base: 'style', gate: 'execute' },
+    ]);
+    expect(requestKnowledge(catalog, [{ base: 'style', gate: 'execute' }, { base: 'arch', gate: 'review' }])).toEqual([
+      { base: 'arch', gate: 'review' },
+      { base: 'style', gate: 'execute' },
+    ]);
+    expect(requestKnowledge(catalog, [])).toEqual([]);
+  });
+
+  it('lays the run, the gates and the linked bases on the map', () => {
+    const layout = mapLayout(catalog, defaultEdges(catalog));
+    expect(layout.run).toEqual({ id: 'run', x: 20, y: 330 });
+    expect(layout.gates.map((g) => [g.id, g.x, g.y])).toEqual([
+      ['plan', 250, 150],
+      ['execute', 250, 330],
+      ['review', 250, 490],
+    ]);
+    // Both bases average the middle gate (index 1): ties are broken by id.
+    expect(layout.bases).toEqual([
+      { id: 'arch', x: 600, y: 60 },
+      { id: 'style', x: 600, y: 140 },
+    ]);
+    expect(layout.tray).toEqual([{ id: 'security', x: 20, y: 650 }]);
+  });
+
+  it('puts a base linked to plan above one linked to review, whatever the catalog order', () => {
+    const layout = mapLayout(catalog, [
+      { base: 'security', gate: 'plan' },
+      { base: 'arch', gate: 'review' },
+    ]);
+    expect(layout.bases.map((b) => b.id)).toEqual(['security', 'arch']);
+    expect(layout.bases.map((b) => b.y)).toEqual([60, 140]);
+    expect(layout.tray.map((t) => t.id)).toEqual(['style']);
+  });
+
+  it('places bases with no link in the tray, one step apart', () => {
+    const layout = mapLayout(catalog, defaultEdges(catalog).filter((e) => e.base === 'arch'));
+    expect(layout.tray).toEqual([
+      { id: 'style', x: 20, y: 650 },
+      { id: 'security', x: 220, y: 650 },
+    ]);
   });
 });
