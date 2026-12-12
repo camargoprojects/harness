@@ -9,6 +9,7 @@ import { anchorFindings, parseDiff } from '../ui/src/lib/diff.js';
 import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls } from '../ui/src/lib/events.js';
 import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
 import { projectApprovalCommands, splitRuns, waitingLabel } from '../ui/src/lib/format.js';
+import { pauseView } from '../ui/src/lib/format.js';
 import { approvalReason, parseProjectFile } from '../src/config/project.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
@@ -600,5 +601,33 @@ describe('knowledge map', () => {
       { id: 'style', x: 20, y: 650 },
       { id: 'security', x: 220, y: 650 },
     ]);
+  });
+});
+
+describe('pause view: the developer picks a way forward, never writes it', () => {
+  const options = [
+    { label: 'Mover os testes novos para um arquivo próprio', guidance: 'Put the new tests in test/knowledge-summary.test.ts.' },
+    { label: 'Entregar sem os testes de import', guidance: 'Keep only the new it blocks.' },
+  ];
+  const paused = (gate: string, pause: Run['pause']) => ({ status: 'awaiting_human' as const, current_gate: gate as Run['current_gate'], pause });
+
+  it('shows the options the blocked agent proposed, with the reason only as details', () => {
+    const view = pauseView(paused('fix', { kind: 'blocked', reason: 'Fix blocked: the check flags test/a.test.ts', options }));
+    expect(view).toEqual({ headline: 'A correção parou e propôs como seguir. Escolha uma opção:', options, fallback: false, details: 'Fix blocked: the check flags test/a.test.ts' });
+  });
+
+  it('falls back to retry or draft when there is no option, and names budget and loop limits', () => {
+    expect(pauseView(paused('execute', { kind: 'blocked', reason: 'S1: executor returned an invalid report' }))).toMatchObject({
+      headline: 'A execução parou sem uma saída clara.',
+      options: [],
+      fallback: true,
+    });
+    expect(pauseView(paused('plan', { kind: 'blocked', reason: 'Gate "plan" reached its budget ($0.40 spent)' }))?.headline).toBe('O plano parou: chegou ao teto de orçamento da etapa.');
+    expect(pauseView(paused('fix', { kind: 'escalation', reason: 'fix loop limit reached' }))?.headline).toBe('O ciclo de revisão e correção chegou ao limite sem ficar verde.');
+  });
+
+  it('is nothing while the run is not waiting on the developer', () => {
+    expect(pauseView({ status: 'running', current_gate: 'execute' })).toBeNull();
+    expect(pauseView({ status: 'awaiting_approval', current_gate: 'plan', pause: { kind: 'approval', reason: 'Approve' } })).toBeNull();
   });
 });

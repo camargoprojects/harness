@@ -1,4 +1,5 @@
 import {
+  ExecuteOutputLlmSchema,
   ExecuteOutputSchema,
   ReviewSchema,
   VerifySchema,
@@ -77,7 +78,7 @@ export function fixGate(deps: GateDeps): GateHandler {
       gate: 'fix',
       ...(choice.model ? { model: choice.model } : {}),
       prompt: fixPrompt(verify, review, run.guidance),
-      jsonSchema: toJsonSchema(ExecuteOutputSchema),
+      jsonSchema: toJsonSchema(ExecuteOutputLlmSchema),
       ...(resume ? { resume } : {}),
     });
     const base = callOutcome(call);
@@ -88,7 +89,9 @@ export function fixGate(deps: GateDeps): GateHandler {
 
     const output = ExecuteOutputSchema.safeParse(call.result.structuredOutput);
     if (!output.success) return { ...base, result: 'blocked', reason: 'Fixer returned an invalid report' };
-    if (output.data.status === 'blocked') return { ...base, result: 'blocked', reason: `Fix blocked: ${output.data.blocked_reason || output.data.summary}` };
+    if (output.data.status === 'blocked') {
+      return { ...base, result: 'blocked', reason: `Fix blocked: ${output.data.blocked_reason || output.data.summary}`, options: output.data.options };
+    }
 
     const iteration = run.loop.fix_iterations + 1;
     const source = verify.all_green ? 'review findings' : 'failing checks';

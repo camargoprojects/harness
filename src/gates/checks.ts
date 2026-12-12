@@ -161,7 +161,39 @@ export function modifiedExistingTests(worktree: string, base: string, testGlobs:
     // numstat: added, deleted, path ("-" for binary files, which count as changed).
     .filter(([, deleted]) => deleted !== '0')
     .map(([, , path]) => path!)
-    .filter((path) => testGlobs.some((glob) => matchesGlob(path, glob)));
+    .filter((path) => testGlobs.some((glob) => matchesGlob(path, glob)))
+    .filter((path) => !onlyImportsWidened(git(worktree, ['diff', '-U0', '--no-renames', range, '--', path])));
+}
+
+const IMPORT_LINE = /^\s*import\s+(type\s+)?(.+?)\s+from\s+(['"])([^'"]+)\3\s*;?\s*$/;
+
+// The names an import line brings in, e.g. "{ a, b as c, type d }" -> ["a", "b as c", "type d"].
+function importedNames(line: string): { module: string; type: boolean; names: Set<string> } | null {
+  const match = IMPORT_LINE.exec(line);
+  if (!match) return null;
+  const clause = match[2]!.trim();
+  const names = new Set<string>();
+  const braces = /\{([^}]*)\}/.exec(clause);
+  for (const part of (braces ? braces[1]! : '').split(',')) if (part.trim()) names.add(part.trim().replace(/\s+/g, ' '));
+  const outside = clause.replace(/\{[^}]*\}/, '').split(',').map((p) => p.trim()).filter(Boolean);
+  for (const part of outside) names.add(part.replace(/\s+/g, ' '));
+  return { module: match[4]!, type: !!match[1], names };
+}
+
+// A new test usually needs one more name from a module the file already imports. That is the only
+// change to existing lines allowed: every removed line is an import whose module, kind and names all
+// come back in an added import. Changing the module (e.g. to a fake) or dropping a name still counts.
+export function onlyImportsWidened(unifiedDiff: string): boolean {
+  const lines = unifiedDiff.split('\n').filter((l) => !l.startsWith('---') && !l.startsWith('+++'));
+  const removed = lines.filter((l) => l.startsWith('-')).map((l) => l.slice(1));
+  const added = lines.filter((l) => l.startsWith('+')).map((l) => importedNames(l.slice(1))).filter((i) => i !== null);
+  return (
+    removed.length > 0 &&
+    removed.every((line) => {
+      const old = importedNames(line);
+      return !!old && added.some((n) => n.module === old.module && n.type === old.type && [...old.names].every((name) => n.names.has(name)));
+    })
+  );
 }
 
 // Any change under .orchestrator/ (added, changed or deleted): the project's harness settings and

@@ -98,3 +98,35 @@ export function projectApprovalCommands(run: Pick<Run, 'current_gate' | 'pause'>
   const reason = run.pause?.kind === 'approval' && run.current_gate === 'intake' ? run.pause.reason : '';
   return reason.startsWith(PROJECT_APPROVAL) ? reason.slice(PROJECT_APPROVAL.length).split('; ') : null;
 }
+
+export interface PauseView {
+  headline: string;
+  options: { label: string; guidance: string }[];
+  // The run can only be retried as is or delivered as a draft: the agent proposed nothing concrete.
+  fallback: boolean;
+  details: string;
+}
+
+const STOPPED_AT: Partial<Record<string, string>> = {
+  plan: 'O plano parou',
+  execute: 'A execução parou',
+  fix: 'A correção parou',
+  review: 'O review parou',
+};
+
+// What a run waiting on the developer shows: a pt-BR headline and up to 3 ways forward as buttons.
+// The engine's reason (English) stays available as details, never as the main text.
+export function pauseView(run: Pick<Run, 'status' | 'current_gate' | 'pause'>): PauseView | null {
+  if (run.status !== 'awaiting_human' || !run.pause) return null;
+  const options = run.pause.options ?? [];
+  const reason = run.pause.reason;
+  const where = STOPPED_AT[run.current_gate ?? ''] ?? 'O run parou';
+  const headline = /reached its budget/.test(reason)
+    ? `${where}: chegou ao teto de orçamento da etapa.`
+    : run.pause.kind === 'escalation'
+      ? 'O ciclo de revisão e correção chegou ao limite sem ficar verde.'
+      : options.length
+        ? `${where} e propôs como seguir. Escolha uma opção:`
+        : `${where} sem uma saída clara.`;
+  return { headline, options, fallback: !options.length, details: reason };
+}

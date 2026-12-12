@@ -427,6 +427,25 @@ describe('fixes from the first real eval round (M2-13)', () => {
     rmSync(repo, { recursive: true, force: true });
   });
 
+  it('test protection lets a new test widen an existing import, nothing else', () => {
+    const head = "import { describe, expect, it } from 'vitest';\nimport { a } from '../src/a.js';\n";
+    const body = "it('a', () => {\n  expect(a()).toBe(1);\n});\n";
+    const files = ['widened', 'module', 'dropped', 'kind', 'assertion'];
+    const repo = makeRepo(Object.fromEntries(files.map((f) => [`test/${f}.test.ts`, head + body])));
+    git(repo, ['checkout', '-q', '-b', 'work']);
+    const write = (file: string, text: string) => writeFileSync(join(repo, 'test', `${file}.test.ts`), text);
+    const added = "it('b', () => {\n  expect(b()).toBe(2);\n});\n";
+    write('widened', `import { describe, expect, it, vi } from 'vitest';\nimport { a, b } from '../src/a.js';\n${body}${added}`);
+    write('module', `import { describe, expect, it } from 'vitest';\nimport { a, b } from '../src/fake.js';\n${body}${added}`);
+    write('dropped', `import { describe, expect, it } from 'vitest';\nimport { b } from '../src/a.js';\n${body}${added}`);
+    write('kind', `import { describe, expect, it } from 'vitest';\nimport type { a, b } from '../src/a.js';\n${body}${added}`);
+    write('assertion', `import { describe, expect, it } from 'vitest';\nimport { a, b } from '../src/a.js';\n${body.replace('toBe(1)', 'toBeDefined()')}${added}`);
+    git(repo, ['add', '-A']);
+    git(repo, ['-c', `user.name=${testAuthor.name}`, '-c', `user.email=${testAuthor.email}`, 'commit', '-q', '-m', 'tests']);
+    expect(modifiedExistingTests(repo, 'main', ['test/**']).sort()).toEqual(['test/assertion.test.ts', 'test/dropped.test.ts', 'test/kind.test.ts', 'test/module.test.ts']);
+    rmSync(repo, { recursive: true, force: true });
+  });
+
   it('the review judges the user\'s criteria when the request has them; the plan\'s otherwise', () => {
     const dir = mkdtempSync(join(tmpdir(), 'orc-criteria-'));
     const store = new RunStore(dir);

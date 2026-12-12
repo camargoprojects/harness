@@ -91,7 +91,7 @@ describe('exported JSON Schemas', () => {
   // Haiku 5.5 dropped the fields that came after a long summary; free text goes last.
   it('the executor report asks for the short fields before the summary', () => {
     const exec = JSON.parse(renderSchemaFile(exportedSchemas['execute-output'])) as { properties: object };
-    expect(Object.keys(exec.properties)).toEqual(['status', 'blocked_reason', 'files_changed', 'summary']);
+    expect(Object.keys(exec.properties)).toEqual(['status', 'blocked_reason', 'options', 'files_changed', 'summary']);
   });
 
   // claude 2.1.148 silently drops the StructuredOutput tool for schemas using tuples ("prefixItems").

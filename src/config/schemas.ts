@@ -81,13 +81,24 @@ export const PlanOutputSchema = z.object({
 
 // summary is last on purpose: after a long summary Haiku 5.5 left out the fields that followed it
 // (5 failed StructuredOutput attempts in a real run).
+// A way forward a blocked agent proposes: the developer picks one with a click (label, pt-BR) and its
+// guidance (English) goes to the next attempt. The developer never has to write the instruction.
+export const EscalationOptionSchema = z.strictObject({ label: nonEmpty, guidance: nonEmpty });
+export type EscalationOption = z.infer<typeof EscalationOptionSchema>;
+export const MAX_ESCALATION_OPTIONS = 3;
+
 export const ExecuteOutputSchema = z.object({
   status: z.enum(['done', 'blocked']),
   // Required when blocked: why the plan does not fit the code. Empty string when done.
   blocked_reason: z.string(),
+  // Ways forward when blocked; [] when done. Absent in reports from before this field.
+  options: z.array(EscalationOptionSchema).default([]),
   files_changed: z.array(nonEmpty),
+  // Free text goes last: Haiku 5.5 dropped the fields that came after a long summary.
   summary: nonEmpty,
 });
+// What the executor is asked to send: every field required.
+export const ExecuteOutputLlmSchema = ExecuteOutputSchema.extend({ options: z.array(EscalationOptionSchema).max(MAX_ESCALATION_OPTIONS) });
 
 // ---------- retro ----------
 
@@ -265,6 +276,8 @@ export const RunSchema = z.object({
     .object({
       kind: z.enum(['approval', 'escalation', 'blocked']),
       reason: nonEmpty,
+      // Ways forward the blocked agent proposed, shown as buttons.
+      options: z.array(EscalationOptionSchema).max(MAX_ESCALATION_OPTIONS).optional(),
     })
     .optional(),
   error: nonEmpty.optional(),
@@ -308,7 +321,7 @@ export type PlanOutput = z.infer<typeof PlanOutputSchema>;
 export type ClassifyOutput = z.infer<typeof ClassifyOutputSchema>;
 export type Subtask = z.infer<typeof SubtaskSchema>;
 export type Verify = z.infer<typeof VerifySchema>;
-export type ExecuteOutput = z.infer<typeof ExecuteOutputSchema>;
+export type ExecuteOutput = z.input<typeof ExecuteOutputSchema>;
 export type RetroOutput = z.infer<typeof RetroOutputSchema>;
 export type LessonProposal = z.infer<typeof LessonProposalSchema>;
 export type ReviewOutput = z.infer<typeof ReviewOutputSchema>;
@@ -462,7 +475,7 @@ export const exportedSchemas = {
   'request': RequestSchema,
   'classify-output': ClassifyOutputSchema,
   'plan-output': PlanOutputSchema,
-  'execute-output': ExecuteOutputSchema,
+  'execute-output': ExecuteOutputLlmSchema,
   'retro-output': RetroOutputSchema,
   'verify': VerifySchema,
   'review-output': ReviewOutputSchema,

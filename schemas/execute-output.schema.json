@@ -12,6 +12,28 @@
     "blocked_reason": {
       "type": "string"
     },
+    "options": {
+      "maxItems": 3,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "guidance": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "label",
+          "guidance"
+        ],
+        "additionalProperties": false
+      }
+    },
     "files_changed": {
       "type": "array",
       "items": {
@@ -27,6 +49,7 @@
   "required": [
     "status",
     "blocked_reason",
+    "options",
     "files_changed",
     "summary"
   ]

@@ -1,4 +1,4 @@
-import { ExecuteOutputSchema, PlanOutputSchema, parseArtifact, toJsonSchema, type PlanOutput, type Subtask } from '../config/schemas.js';
+import { ExecuteOutputLlmSchema, ExecuteOutputSchema, PlanOutputSchema, parseArtifact, toJsonSchema, type PlanOutput, type Subtask } from '../config/schemas.js';
 import type { GateContext, GateHandler, GateOutcome } from '../maestro/engine.js';
 import { commitAll } from '../maestro/workspace.js';
 import { projectCommandsBlock } from './checks.js';
@@ -53,7 +53,7 @@ export function executeGate(deps: GateDeps): GateHandler {
     const { run, store } = ctx;
     const plan = parseArtifact(PlanOutputSchema, store.readArtifact(run.run_id, 'plan.json'), 'plan.json');
     const progress = readProgress(ctx);
-    const jsonSchema = toJsonSchema(ExecuteOutputSchema);
+    const jsonSchema = toJsonSchema(ExecuteOutputLlmSchema);
     let cost = 0;
     let tokens: Tokens | undefined;
     let model: string | undefined;
@@ -95,7 +95,8 @@ export function executeGate(deps: GateDeps): GateHandler {
       if (!output.success) return { ...base, result: 'blocked', reason: `${subtask.id}: executor returned an invalid report` };
       if (output.data.status === 'blocked') {
         const reason = `${subtask.id} blocked: ${output.data.blocked_reason || output.data.summary}`;
-        if (progress.replanned?.includes(subtask.id)) return { ...base, result: 'blocked', reason: `${reason} (after one replan)` };
+        const options = output.data.options;
+        if (progress.replanned?.includes(subtask.id)) return { ...base, result: 'blocked', reason: `${reason} (after one replan)`, options };
 
         progress.replanned = [...(progress.replanned ?? []), subtask.id];
         store.writeArtifact(run.run_id, PROGRESS, progress);
@@ -104,7 +105,7 @@ export function executeGate(deps: GateDeps): GateHandler {
         const replanTokens = usageTokens(replan.call.result.usage);
         if (replanTokens) tokens = addTokens(tokens, replanTokens);
         if (!replan.subtask) {
-          return { ...base, cost_usd: cost, ...(tokens ? { tokens } : {}), result: 'blocked', reason: `${reason}; replanning failed: ${replan.problem}` };
+          return { ...base, cost_usd: cost, ...(tokens ? { tokens } : {}), result: 'blocked', reason: `${reason}; replanning failed: ${replan.problem}`, options };
         }
 
         if (!progress.replanned.slice(0, -1).length) store.writeArtifact(run.run_id, 'plan-original.json', plan);

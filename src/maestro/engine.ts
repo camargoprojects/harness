@@ -1,4 +1,4 @@
-import type { GateId, Run, Tokens } from '../config/schemas.js';
+import { MAX_ESCALATION_OPTIONS, type EscalationOption, type GateId, type Run, type Tokens } from '../config/schemas.js';
 import { gateDef, type GateDef, type Pipeline } from './pipeline.js';
 import type { RunStore } from './run-store.js';
 
@@ -17,7 +17,7 @@ interface OutcomeBase {
 export type GateOutcome =
   | (OutcomeBase & { result: GateResult; skipped?: boolean })
   // The gate cannot continue without a human decision (e.g. the plan does not fit the code).
-  | (OutcomeBase & { result: 'blocked'; reason: string });
+  | (OutcomeBase & { result: 'blocked'; reason: string; options?: EscalationOption[] });
 
 export interface GateContext {
   run: Run;
@@ -119,7 +119,7 @@ export class Maestro {
     if (outcome.result === 'blocked') {
       state.status = 'failed';
       state.error = outcome.reason;
-      return this.pause(run, 'awaiting_human', 'blocked', outcome.reason, gate);
+      return this.pause(run, 'awaiting_human', 'blocked', outcome.reason, gate, outcome.options);
     }
 
     state.status = outcome.skipped ? 'skipped' : 'succeeded';
@@ -158,13 +158,15 @@ export class Maestro {
     kind: NonNullable<Run['pause']>['kind'],
     reason: string,
     resumeAt: GateId,
+    options: EscalationOption[] = [],
   ): Run {
+    const offered = options.slice(0, MAX_ESCALATION_OPTIONS);
     run.status = status;
-    run.pause = { kind, reason };
+    run.pause = { kind, reason, ...(offered.length ? { options: offered } : {}) };
     run.current_gate = resumeAt;
     this.save(run);
     const type = kind === 'approval' ? 'approval.requested' : 'escalation.raised';
-    this.deps.store.appendEvent(run.run_id, type, { reason, resume_at: resumeAt }, resumeAt);
+    this.deps.store.appendEvent(run.run_id, type, { reason, resume_at: resumeAt, ...(offered.length ? { options: offered } : {}) }, resumeAt);
     return run;
   }
 

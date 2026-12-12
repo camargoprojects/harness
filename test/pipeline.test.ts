@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clean, createRun, draft, drive, guide, resume, type Env } from '../src/cli/commands.js';
 import { ConfigSchema } from '../src/config/config.js';
 import type { ExecuteOutput, PlanOutput, ReviewOutput } from '../src/config/schemas.js';
+import { ExecuteOutputLlmSchema, toJsonSchema } from '../src/config/schemas.js';
 import type { ContextReport } from '../src/gates/llm.js';
 import { RunStore } from '../src/maestro/run-store.js';
 import { git } from '../src/maestro/workspace.js';
@@ -411,6 +412,39 @@ writeFileSync('.setup-ok', '');
       expect(final).toMatchObject({ status: 'awaiting_human', current_gate: 'execute' });
       expect(final.pause?.reason).toMatch(/S1 blocked: db.ok does not exist \(after one replan\)/);
       expect(calls.filter((c) => c.agent === 'planner')).toHaveLength(2);
+    });
+
+    it('a block at the human carries the ways forward the executor proposed, and picking one continues the run', async () => {
+      const options = [
+        { label: 'Usar db.ping()', guidance: 'Use db.ping() to check the database.' },
+        { label: 'Criar db.ok', guidance: 'Add an ok getter to the db module first.' },
+        { label: 'Só o 503', guidance: 'Return 503 when db is missing.' },
+        { label: 'Quarta opção', guidance: 'Never shown.' },
+      ];
+      const stuck = { output: { ...blocked.output, options } };
+      const e = env({
+        planner: (_o, n) => ({ output: n === 1 ? plan : replanned }),
+        executor: (o, n) => (n <= 2 ? stuck : (write(o, GOOD), { output: done() })),
+        reviewer: () => ({ output: passReview }),
+      });
+      const run = createRun(e, { prompt: 'Add health endpoint', repo, mode: 'standard' });
+      const paused = await drive(e, run.run_id);
+      expect(paused).toMatchObject({ status: 'awaiting_human', current_gate: 'execute' });
+      expect(paused.pause?.options).toEqual(options.slice(0, 3));
+      const escalation = e.store.readEvents(run.run_id).filter((ev) => ev.type === 'escalation.raised').at(-1);
+      expect(escalation?.data.options).toEqual(options.slice(0, 3));
+
+      guide(e, run.run_id, options[0]!.guidance);
+      const final = await drive(e, run.run_id);
+      expect(final.status).toBe('succeeded');
+      expect(final.guidance).toEqual(['Use db.ping() to check the database.']);
+    });
+
+    it('the executor is asked for its ways forward in every report', () => {
+      const schema = toJsonSchema(ExecuteOutputLlmSchema) as { required: string[]; properties: { options: { maxItems: number } } };
+      expect(schema.required).toContain('options');
+      expect(schema.properties.options.maxItems).toBe(3);
+      expect(readFileSync(join(realRoot, 'plugins', 'orchestrator-core', 'agents', 'executor.md'), 'utf8')).toContain('`options`');
     });
 
     it('red checks are fixed first by the executor model, then by the fix model', async () => {

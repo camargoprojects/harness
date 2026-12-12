@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, type RunView } from '../api';
 import { Button, ErrorNote, inputClass } from '../components';
-import { projectApprovalCommands } from '../lib/format';
+import { pauseView, projectApprovalCommands } from '../lib/format';
 
 // The decisions a person can take on a run, by state (same rules as the CLI).
 export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }) {
@@ -24,6 +24,7 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
 
   const canAbort = !['succeeded', 'failed', 'aborted'].includes(run.status);
   const commands = projectApprovalCommands(run);
+  const paused = pauseView(run);
   return (
     <div className="space-y-2">
       {commands ? (
@@ -40,7 +41,7 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
           </ul>
         </div>
       ) : (
-        run.pause && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>
+        run.pause && !paused && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>
       )}
       {run.status === 'awaiting_approval' && (
         <div className="flex flex-wrap items-center gap-2">
@@ -49,14 +50,33 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
           <Button kind="danger" disabled={busy} onClick={() => void act('reject', text ? { note: text } : {})}>Rejeitar</Button>
         </div>
       )}
-      {run.status === 'awaiting_human' && (
-        <div className="space-y-2">
-          <textarea className={inputClass} rows={2} placeholder="Orientação para o próximo passo" value={text} onChange={(e) => setText(e.target.value)} />
+      {paused && (
+        <div className="space-y-3">
+          <p className="text-[15px] font-medium text-warn">{paused.headline}</p>
+          {paused.options.length > 0 && (
+            <div className="flex flex-col items-start gap-2">
+              {paused.options.map((option) => (
+                <Button key={option.label} kind="primary" disabled={busy} onClick={() => void act('guide', { text: option.guidance })}>
+                  {option.label}
+                </Button>
+              ))}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
-            <Button kind="primary" disabled={busy || !text.trim()} onClick={() => void act('guide', { text })}>Orientar e continuar</Button>
-            <Button disabled={busy} onClick={() => void act('resume')}>Retomar</Button>
+            <Button disabled={busy} onClick={() => void act('resume')}>Tentar de novo</Button>
             <Button disabled={busy} onClick={() => void act('draft')}>Entregar como rascunho</Button>
           </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-fg-muted">Outra orientação</summary>
+            <div className="mt-2 space-y-2">
+              <textarea className={inputClass} rows={2} placeholder="O que o harness deve fazer" value={text} onChange={(e) => setText(e.target.value)} />
+              <Button disabled={busy || !text.trim()} onClick={() => void act('guide', { text })}>Orientar e continuar</Button>
+            </div>
+          </details>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-fg-muted">Detalhes técnicos</summary>
+            <p className="mt-2 whitespace-pre-wrap font-mono text-[12px] text-fg-muted">{paused.details}</p>
+          </details>
         </div>
       )}
       {run.status === 'failed' && <Button disabled={busy} onClick={() => void act('resume')}>Retomar do gate que falhou</Button>}
