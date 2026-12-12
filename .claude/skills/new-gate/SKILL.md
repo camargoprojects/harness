@@ -13,4 +13,4 @@ Add the gate described here: $ARGUMENTS
 4. Write the handler in `src/gates/<id>.ts` following `.claude/rules/gates.md`, and register it in `src/gates/index.ts`.
 5. Wire it in `pipelines/feature.yaml` (gates + transitions).
 6. Tests: engine path in `test/engine.test.ts`, end to end in `test/pipeline.test.ts` with the fake Claude, helpers in `test/gates-units.test.ts`.
-7. Run typecheck, lint and tests; update `docs/ROADMAP.md`.
+7. Run typecheck, lint and tests; check off the task in the GitHub issue.

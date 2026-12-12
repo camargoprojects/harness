@@ -361,6 +361,25 @@ describe('panel server', () => {
     expect(((await refused.json()) as { error: string }).error).toContain('não declarada');
     expect(listRuns(env, 10)).toEqual([]);
   });
+
+  it('names the issue in the proposal and refuses a run for a closed one', async () => {
+    let state = 'OPEN';
+    env.gh = (_cwd, args) => {
+      if (args[0] !== 'issue') throw new Error('unexpected gh call');
+      return JSON.stringify({ number: 12, title: 'Cliente da API', url: 'https://github.com/o/r/issues/12', body: '## Critérios de aceite\n- a\n- b\n', state });
+    };
+    const app = appWith({ defaultRepo: repo });
+
+    const proposal = (await (await post(app, '/api/intent', { prompt: 'faça a issue 12' })).json()) as { ready: boolean; issue: { number: number; criteria: number } };
+    expect(proposal).toMatchObject({ ready: true, issue: { number: 12, criteria: 2 } });
+
+    expect((await post(app, '/api/runs', { prompt: 'x', pipeline: 'plan-only', issue: 'abc' })).status).toBe(400);
+    state = 'CLOSED';
+    const refused = await post(app, '/api/runs', { prompt: 'faça a issue 12', pipeline: 'plan-only', issue: 12 });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe('A issue #12 já está fechada.');
+    expect(listRuns(env, 10)).toEqual([]);
+  });
 });
 
 describe('costSummary', () => {

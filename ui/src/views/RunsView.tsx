@@ -136,6 +136,7 @@ function NewRequest({ repo }: { repo: string | undefined }) {
         repo: proposal.repo,
         pipeline: proposal.pipeline,
         ...(proposal.target ? { target: proposal.target } : {}),
+        ...(proposal.issue ? { issue: proposal.issue.number } : {}),
         ...(mode ? { mode } : {}),
       });
       navigate(runPath(created.run_id));

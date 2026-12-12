@@ -142,6 +142,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
         prompt: request,
         pipeline: proposal.pipeline,
         ...(proposal.target ? { target: proposal.target } : {}),
+        ...(proposal.issue ? { issue: proposal.issue.number } : {}),
       });
       deps.print(`Run ${run.run_id} criado: ${proposal.summary}`);
       printDelivery(e, await drive(e, run.run_id));

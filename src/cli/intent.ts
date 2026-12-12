@@ -5,6 +5,7 @@ import { PROJECT_FILE, isProjectApproved, parseProjectFile, projectCommands, pro
 import type { ProjectFile, ReviewTarget } from '../config/schemas.js';
 import { diffStats, git, reviewTarget } from '../maestro/workspace.js';
 import type { Env, RunArgs } from './commands.js';
+import { issueAcceptance, issueRef, readIssue } from './issue.js';
 
 export type PipelineId = NonNullable<RunArgs['pipeline']>;
 export const PIPELINES: PipelineId[] = ['feature', 'plan-only', 'review-only'];
@@ -37,6 +38,8 @@ export interface Proposal {
   commits: number;
   files: number;
   lines: number;
+  // The GitHub issue named in the request ("issue 12", "#12" or its URL), read with gh.
+  issue?: { number: number; title: string; url: string; criteria: number };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -50,6 +53,16 @@ export function proposeRequest(env: Env, args: { prompt: string; repo: string; p
   const branch = git(repo, ['branch', '--show-current']) || 'HEAD';
   const base = intent.pipeline === 'review-only' ? 'main' : branch;
   const proposal: Proposal = { ...intent, ready: true, summary: '', repo, base, branch, target: null, commits: 0, files: 0, lines: 0 };
+
+  const ref = issueRef(args.prompt);
+  if (ref) {
+    try {
+      const issue = readIssue(repo, ref, env.gh);
+      proposal.issue = { number: issue.number, title: issue.title, url: issue.url, criteria: issueAcceptance(issue.body).length };
+    } catch (error) {
+      return { ...proposal, ready: false, summary: error instanceof Error ? error.message : String(error) };
+    }
+  }
 
   let project: ProjectFile | null;
   let approval = '';
@@ -66,7 +79,9 @@ export function proposeRequest(env: Env, args: { prompt: string; repo: string; p
   if (!known) {
     return { ...proposal, ready: false, summary: 'Este repositório não tem um flavor compatível (hoje só projetos Node/TypeScript).' };
   }
-  const request = `“${args.prompt.trim()}”`;
+  const request = proposal.issue
+    ? `a issue #${proposal.issue.number} “${proposal.issue.title}” (${plural(proposal.issue.criteria, 'critério de aceite', 'critérios de aceite')})`
+    : `“${args.prompt.trim()}”`;
   if (intent.pipeline === 'feature') {
     return { ...proposal, summary: `Implementar numa branch nova a partir de \`${branch}\`: ${request}. Plano, execução, checks e review.${approval}` };
   }
@@ -91,6 +106,6 @@ export function proposeRequest(env: Env, args: { prompt: string; repo: string; p
     commits,
     files: stats.files.length,
     lines: stats.lines,
-    summary: `Revisar ${what} ${branch === base ? `em \`${branch}\`` : `de \`${branch}\` contra \`${base}\``} (${size}): checks do projeto e review independente, sem alterar nada.${approval}`,
+    summary: `Revisar ${what} ${branch === base ? `em \`${branch}\`` : `de \`${branch}\` contra \`${base}\``} (${size})${proposal.issue ? `, conferindo ${request}` : ''}: checks do projeto e review independente, sem alterar nada.${approval}`,
   };
 }

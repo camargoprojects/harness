@@ -10,13 +10,13 @@ surface (tests, evals, scripts), not the user interface. A new user-facing capab
 when it is reachable from the panel or from a prompt; a CLI-only feature is unfinished.
 
 Where the truth lives (read, don't duplicate here):
-- Progress and next activities: `docs/ROADMAP.md`
-- Decisions and their reasons (D1–D25): the plan file linked at the top of the roadmap
+- Work to do: the repo's GitHub issues (one issue = one run; label `pronta` = complete spec)
+- Long-term design: `docs/VISION.md`; decisions D1–D25: `~/.claude/plans/orchestrator-decisions.md`
 
 ## If you are running inside an Orchestrator gate
 
 Your agent prompt and the plan you were given take precedence over this file.
-Touch only the files your subtask lists. Never commit, push, or edit the roadmap.
+Touch only the files your subtask lists. Never commit, push, or edit issues.
 
 ## Commands (for working on the harness itself)
 

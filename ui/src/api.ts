@@ -40,6 +40,7 @@ export interface NewRun {
   mode?: 'quick' | 'standard' | 'full';
   acceptance?: string[];
   budget?: number;
+  issue?: number;
 }
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="orc-token"]')?.content ?? '';

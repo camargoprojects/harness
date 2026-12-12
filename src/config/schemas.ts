@@ -34,6 +34,8 @@ export const RequestSchema = z.object({
   acceptance: z.array(nonEmpty).default([]),
   // The developer's choice of knowledge for this run (base -> gate links); absent = the bases' defaults.
   knowledge: z.array(KnowledgeEdgeSchema).optional(),
+  // The GitHub issue the request came from; its body is in the prompt and its criteria in acceptance.
+  issue: z.strictObject({ number: z.int().positive(), title: nonEmpty, url: nonEmpty }).optional(),
   created_at: isoDate,
 });
 

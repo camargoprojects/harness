@@ -24,6 +24,7 @@ import {
 } from '../config/project.js';
 import { KnowledgeSnapshotSchema, ProjectArtifactSchema, type KnowledgeEdge, RepoLessonsSchema, parseArtifact, type ProjectArtifact, type ReviewTarget, type Run } from '../config/schemas.js';
 import { loadTask } from '../evals/tasks.js';
+import { issueAcceptance, issuePrompt, readIssue } from './issue.js';
 import { REPO_LESSONS_DIR, findLesson, lessonText, readRepoLessons, retireLesson } from '../lessons/lessons.js';
 import { readKnowledge } from '../knowledge/knowledge.js';
 import { buildHandlers } from '../gates/index.js';
@@ -146,13 +147,19 @@ export interface RunArgs {
   target?: ReviewTarget;
   // Knowledge links for this run (base -> gate); absent = each default base as its base.yaml declares.
   knowledge?: KnowledgeEdge[];
+  // GitHub issue number: the issue becomes the request (body as specification, its acceptance criteria).
+  issue?: number;
 }
 
 export function createRun(env: Env, args: RunArgs): Run {
   const repo = resolve(args.repo);
   git(repo, ['rev-parse', '--git-dir']);
   const task = args.task ? loadTask(env.harnessRoot, args.task) : undefined;
-  const prompt = args.prompt ?? task?.prompt ?? (args.pipeline === 'review-only' ? 'Review the changes on this branch.' : undefined);
+  // Read before the run exists: a missing or closed issue refuses the request without leaving a run behind.
+  const issue = args.issue ? readIssue(repo, args.issue, env.gh) : undefined;
+  const prompt = issue
+    ? issuePrompt(issue, args.prompt ?? '')
+    : (args.prompt ?? task?.prompt ?? (args.pipeline === 'review-only' ? 'Review the changes on this branch.' : undefined));
   if (!prompt) throw new Error('Give a prompt or --task');
 
   const pipeline = args.pipeline ?? 'feature';
@@ -193,7 +200,7 @@ export function createRun(env: Env, args: RunArgs): Run {
     mode: args.mode ?? 'standard',
     repo,
     base,
-    branch: inPlace ? current || 'HEAD' : branchName(runId, prompt),
+    branch: inPlace ? current || 'HEAD' : branchName(runId, issue ? `issue-${issue.number}-${issue.title}` : prompt),
     worktree: inPlace ? repo : worktreePath(env.home, runId),
     ...(target ? { target } : {}),
     harness_sha: harnessSha(env.harnessRoot),
@@ -216,8 +223,9 @@ export function createRun(env: Env, args: RunArgs): Run {
     flavor: run.flavor,
     // Only an explicit --mode goes in the request; otherwise intake decides.
     ...(args.mode ? { mode: args.mode } : {}),
-    acceptance: [...(task?.acceptance ?? []), ...(args.acceptance ?? [])],
+    acceptance: [...(task?.acceptance ?? []), ...(issue ? issueAcceptance(issue.body) : []), ...(args.acceptance ?? [])],
     ...(args.knowledge ? { knowledge: args.knowledge } : {}),
+    ...(issue ? { issue: { number: issue.number, title: issue.title, url: issue.url } } : {}),
     created_at: now,
   });
   const repoLessons = baseCommit ? readRepoLessons(repo, baseCommit) : [];

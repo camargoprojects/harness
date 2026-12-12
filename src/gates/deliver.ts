@@ -9,6 +9,7 @@ import {
   VerifySchema,
   parseArtifact,
   type PlanOutput,
+  type Request,
   type Review,
   type Run,
   type Verify,
@@ -29,13 +30,17 @@ function readOptional<T>(read: () => T): T | undefined {
   }
 }
 
-export function prTitle(plan: PlanOutput | undefined, run: Run): string {
-  const text = plan?.summary.split(/(?<=\.)\s/)[0] ?? run.branch;
+type IssueRef = NonNullable<Request['issue']>;
+
+export function prTitle(plan: PlanOutput | undefined, run: Run, issue?: IssueRef): string {
+  const text = issue?.title ?? plan?.summary.split(/(?<=\.)\s/)[0] ?? run.branch;
   return text.length > 72 ? `${text.slice(0, 69)}...` : text;
 }
 
-export function prBody(run: Run, plan?: PlanOutput, verify?: Verify, review?: Review, escalation?: string): string {
+export function prBody(run: Run, plan?: PlanOutput, verify?: Verify, review?: Review, escalation?: string, issue?: IssueRef): string {
   const lines = [`Orchestrator run \`${run.run_id}\` (${run.pipeline}, flavor ${run.flavor}, mode ${run.mode}).`, ''];
+  // GitHub closes the issue when this PR is merged into the default branch.
+  if (issue) lines.push(`Closes #${issue.number}.`, '');
   if (plan) lines.push('## Summary', plan.summary, '');
   if (plan) {
     lines.push('## Acceptance criteria');
@@ -163,8 +168,9 @@ export function deliverGate(ghFn: GhFn = gh): GateHandler {
           .readEvents(run.run_id)
           .filter((e) => e.type === 'escalation.raised')
           .at(-1)?.data.reason;
-        writeFileSync(bodyFile, prBody(run, plan, verify, review, typeof escalation === 'string' ? escalation : undefined));
-        const args = ['pr', 'create', '--base', run.base, '--head', run.branch, '--title', prTitle(plan, run), '--body-file', bodyFile];
+        const issue = readOptional(() => parseArtifact(RequestSchema, store.readArtifact(run.run_id, 'request.json'), 'request.json'))?.issue;
+        writeFileSync(bodyFile, prBody(run, plan, verify, review, typeof escalation === 'string' ? escalation : undefined, issue));
+        const args = ['pr', 'create', '--base', run.base, '--head', run.branch, '--title', prTitle(plan, run, issue), '--body-file', bodyFile];
         if (run.draft) args.push('--draft');
         url = ghFn(run.worktree, args).split('\n').pop()!;
       } finally {

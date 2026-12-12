@@ -73,6 +73,8 @@ const NewRunSchema = z.object({
   target: z.enum(['commits', 'worktree']).optional(),
   // The links chosen in the knowledge map; absent = the defaults.
   knowledge: z.array(KnowledgeEdgeSchema).max(300).optional(),
+  // A GitHub issue of the repository: it becomes the request (read with gh when the run is created).
+  issue: z.int().positive().optional(),
 });
 const IntentSchema = z.object({
   prompt: z.string().trim().min(1),
@@ -421,6 +423,7 @@ export function createApp(deps: ServerDeps): Hono {
         ...(input.acceptance.length ? { acceptance: input.acceptance } : {}),
         ...(input.target ? { target: input.target } : {}),
         ...(input.knowledge ? { knowledge: input.knowledge } : {}),
+        ...(input.issue ? { issue: input.issue } : {}),
       };
       return startIfFree(c, createRun(env, args));
     } catch (error) {
