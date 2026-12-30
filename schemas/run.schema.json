@@ -401,7 +401,8 @@
           "enum": [
             "approval",
             "escalation",
-            "blocked"
+            "blocked",
+            "not_a_change"
           ]
         },
         "reason": {

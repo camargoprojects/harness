@@ -19,6 +19,11 @@ const CHECK_INFO: Record<string, CheckInfo> = {
     section: 'repo',
   },
   'CLAUDE.md': { purpose: 'Carregado em toda etapa; precisa caber em ~1.500 tokens.', blocks: '', section: 'repo' },
+  produto: {
+    purpose: 'Produto a que o repositório pertence, segundo o products/<id>/product.yaml do harness. Um pedido que cita o produto, ou um apelido dele, chega a este repositório.',
+    blocks: '',
+    section: 'repo',
+  },
   conhecimento: {
     purpose: 'Base de conhecimento do produto (.orchestrator/knowledge): regras, glossário e decisões que as etapas consultam.',
     blocks: '',

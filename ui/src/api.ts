@@ -3,7 +3,9 @@ import type { PipelineId, Proposal, RepoQuestion } from '../../src/cli/intent.js
 import type { GateId, OrcEvent, RepoEntry, ReviewTarget, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { LessonView } from '../../src/server/app.js';
+import type { ActionDecision, ConversationSummary, ConversationView } from '../../src/server/conversations.js';
 import type { CostSummary } from '../../src/server/costs.js';
+import type { FolderList } from '../../src/server/folders.js';
 
 export type RunView = Run & { active: boolean };
 export type RunListItem = RunView & { prompt: string | null };
@@ -35,6 +37,8 @@ export interface NewRun {
   acceptance?: string[];
   budget?: number;
   issue?: number;
+  // The change of a conversation this run comes from: message and change by position.
+  from?: { conversation: string; message: number; change: number };
 }
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="orc-token"]')?.content ?? '';
@@ -68,6 +72,7 @@ export const api = {
   diff: (id: string) => request<BranchDiff>(`/api/runs/${id}/diff`),
   pipeline: (id: string) => request<Pipeline>(`/api/pipelines/${id}`),
   repos: () => request<RepoEntry[]>('/api/repos'),
+  folders: (path?: string) => request<FolderList>(`/api/folders${path ? `?${new URLSearchParams({ path }).toString()}` : ''}`),
   addRepo: (body: { path: string } | { url: string }) => request<RepoEntry>('/api/repos', { method: 'POST', body: JSON.stringify(body) }),
   adopt: (repo: string, mode: 'team' | 'machine') =>
     request<{ mode: string; file: string; branch: string | null; note: string | null }>('/api/project/adopt', { method: 'POST', body: JSON.stringify({ repo, mode }) }),
@@ -85,6 +90,13 @@ export const api = {
     request<LessonView>(`/api/lessons/${encodeURIComponent(id)}/retire`, { method: 'POST', body: JSON.stringify({ reason }) }),
   intent: (body: { prompt: string; chosen?: string; pipeline?: PipelineId }) =>
     request<Proposal | RepoQuestion>('/api/intent', { method: 'POST', body: JSON.stringify(body) }),
+  conversations: () => request<ConversationSummary[]>('/api/conversations'),
+  conversation: (id: string) => request<ConversationView>(`/api/conversations/${id}`),
+  ask: (text: string) => request<ConversationView>('/api/conversations', { method: 'POST', body: JSON.stringify({ text }) }),
+  say: (id: string, text: string) => request<ConversationView>(`/api/conversations/${id}/messages`, { method: 'POST', body: JSON.stringify({ text }) }),
+  decide: (id: string, action: string, decision: ActionDecision) =>
+    request<ConversationView>(`/api/conversations/${id}/actions/${encodeURIComponent(action)}`, { method: 'POST', body: JSON.stringify({ decision }) }),
+  stopAnswer: (id: string) => request<ConversationView>(`/api/conversations/${id}/abort`, { method: 'POST', body: '{}' }),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>
     request<RunView>(`/api/runs/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) }),
@@ -92,13 +104,29 @@ export const api = {
 
 // EventSource reconnects by itself and sends Last-Event-ID, so no event is lost or repeated.
 export function subscribeEvents(id: string, onEvent: (event: OrcEvent) => void): () => void {
-  const source = new EventSource(`/api/runs/${id}/events?token=${encodeURIComponent(token)}`);
   const handler = (message: MessageEvent<string>) => onEvent(JSON.parse(message.data) as OrcEvent);
   const types: OrcEvent['type'][] = [
     'run.created', 'mode.decided', 'model.escalated', 'gate.started', 'tool.called', 'tool.result', 'cost.updated',
     'artifact.written', 'approval.requested', 'approval.resolved', 'escalation.raised', 'gate.completed',
     'delivery.completed', 'lesson.proposed', 'lesson.loaded', 'context.assembled',
   ];
-  for (const type of types) source.addEventListener(type, handler);
-  return () => source.close();
+  const connect = () => {
+    const stream = new EventSource(`/api/runs/${id}/events?token=${encodeURIComponent(token)}`);
+    for (const type of types) stream.addEventListener(type, handler);
+    return stream;
+  };
+  let source = connect();
+  // The browser keeps left pages alive with their stream open; six of them use up its connections to the
+  // server and every later request waits forever.
+  const onHide = () => source.close();
+  const onShow = (e: PageTransitionEvent) => {
+    if (e.persisted) source = connect();
+  };
+  window.addEventListener('pagehide', onHide);
+  window.addEventListener('pageshow', onShow);
+  return () => {
+    window.removeEventListener('pagehide', onHide);
+    window.removeEventListener('pageshow', onShow);
+    source.close();
+  };
 }

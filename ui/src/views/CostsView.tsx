@@ -31,7 +31,11 @@ export function CostsView() {
       <h1 className="text-lg font-semibold md:col-span-2">Custos</h1>
       <Card title={`Mês ${data.month}`}>
         <p className="font-mono text-2xl">{money(data.month_usd)}</p>
-        <p className="text-sm text-fg-muted">{data.runs_this_month} runs. No Pro, US$ é estimativa de consumo da cota.</p>
+        <p className="text-sm text-fg-muted">
+          {data.runs_this_month === 1 ? '1 run' : `${data.runs_this_month} runs`} e{' '}
+          {data.conversations.messages === 1 ? '1 resposta em conversas' : `${data.conversations.messages} respostas em conversas`} ({money(data.conversations.usd)}). No Pro, US$ é
+          estimativa de consumo da cota.
+        </p>
       </Card>
       <Card title="Por modo (runs completos)">
         <table className="w-full text-sm">

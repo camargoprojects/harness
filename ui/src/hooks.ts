@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import type { PlanOutput, Review, Verify } from '../../src/config/schemas.js';
 import { api } from './api';
+import type { Delivery, RunDocs } from './lib/answer';
+import { parseDiff } from './lib/diff';
 
 const listeners = new Set<() => void>();
 window.addEventListener('popstate', () => listeners.forEach((l) => l()));
@@ -67,4 +70,42 @@ export function useArtifacts<T>(id: string, names: string[], version: unknown): 
     };
   }, [id, key, version]);
   return { data: state.data, error: state.error };
+}
+
+// What the run view answers with; undefined until the first load ends. A document that fails to load is left
+// out: its panel shows the error when it is opened.
+export function useRunDocs(id: string, artifacts: string[] | undefined, status: string | undefined, withDiff: boolean): RunDocs | undefined {
+  const [docs, setDocs] = useState<RunDocs>();
+  const key = artifacts?.join('|');
+  useEffect(() => {
+    if (!artifacts) return;
+    let live = true;
+    const text = (name: string) => (artifacts.includes(name) ? api.artifact(id, name).catch(() => undefined) : Promise.resolve(undefined));
+    const json = <T,>(name: string) => text(name).then((t) => (t === undefined ? undefined : (JSON.parse(t) as T)));
+    const diff = withDiff
+      ? api.diff(id).then(
+          ({ diff: patch }) => {
+            const files = parseDiff(patch);
+            return { files: files.length, additions: files.reduce((n, f) => n + f.additions, 0), deletions: files.reduce((n, f) => n + f.deletions, 0) };
+          },
+          () => undefined,
+        )
+      : Promise.resolve(undefined);
+    void Promise.all([json<PlanOutput>('plan.json'), json<Review>('review.json'), json<Verify>('verify.json'), json<Delivery>('delivery.json'), text('review-report.md'), diff]).then(
+      ([plan, review, verify, delivery, report, stat]) =>
+        live &&
+        setDocs({
+          ...(plan ? { plan } : {}),
+          ...(review ? { review } : {}),
+          ...(verify ? { verify } : {}),
+          ...(delivery ? { delivery } : {}),
+          ...(report ? { report } : {}),
+          ...(stat ? { diff: stat } : {}),
+        }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, key, status, withDiff]);
+  return docs;
 }

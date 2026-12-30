@@ -1,0 +1,5 @@
+# The harness itself as a product: its knowledge, review criteria and lessons will live next to this file.
+id: harness
+name: Harness
+repos:
+  - github.com/camargoprojects/harness

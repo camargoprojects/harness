@@ -17,7 +17,8 @@ interface OutcomeBase {
 export type GateOutcome =
   | (OutcomeBase & { result: GateResult; skipped?: boolean })
   // The gate cannot continue without a human decision (e.g. the plan does not fit the code).
-  | (OutcomeBase & { result: 'blocked'; reason: string; options?: EscalationOption[] });
+  // not_a_change: there is nothing to change in the repository, so retrying as is does not help.
+  | (OutcomeBase & { result: 'blocked'; reason: string; options?: EscalationOption[]; kind?: 'not_a_change' });
 
 export interface GateContext {
   run: Run;
@@ -119,7 +120,7 @@ export class Maestro {
     if (outcome.result === 'blocked') {
       state.status = 'failed';
       state.error = outcome.reason;
-      return this.pause(run, 'awaiting_human', 'blocked', outcome.reason, gate, outcome.options);
+      return this.pause(run, 'awaiting_human', outcome.kind ?? 'blocked', outcome.reason, gate, outcome.options);
     }
 
     state.status = outcome.skipped ? 'skipped' : 'succeeded';

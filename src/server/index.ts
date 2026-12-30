@@ -16,7 +16,7 @@ export function startServer(env: Env, port: number, open: boolean): Promise<stri
     port,
     token,
     uiDir: join(env.harnessRoot, 'dist', 'ui'),
-    checks: (target) => runChecks(runCommand, process.versions.node, target),
+    checks: (target) => runChecks(runCommand, process.versions.node, target, env.harnessRoot),
     shutdown: () => process.exit(0),
   });
   return new Promise((resolve) => {

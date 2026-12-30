@@ -22,13 +22,16 @@ import {
 import type { CheckResult } from '../cli/doctor.js';
 import { proposeFor, requestRepo, type RepoRequest } from '../cli/intent.js';
 import { harnessVersion, type KnownRepo } from '../cli/panel.js';
+import { projectsDir } from '../config/config.js';
 import { addRepo, byRecentUse, loadRepos } from '../config/repos.js';
 import { KnowledgeEdgeSchema, RepoEntrySchema, RequestSchema, type RepoEntry, type Run } from '../config/schemas.js';
 import { knowledgeCatalog } from '../knowledge/knowledge.js';
 import { approveLesson, listLessons, retireLesson, type Lesson, type LessonMeta } from '../lessons/lessons.js';
 import { loadPipeline } from '../maestro/pipeline.js';
 import { branchDiff, worktreeDiff } from '../maestro/workspace.js';
+import { conversationRoutes, Turns } from './conversations.js';
 import { costSummary } from './costs.js';
+import { listFolders } from './folders.js';
 
 // A lesson as the panel's memory page shows it; origin is the run whose retro proposed it.
 export interface LessonView {
@@ -81,6 +84,8 @@ const NewRunSchema = z.object({
   knowledge: z.array(KnowledgeEdgeSchema).max(300).optional(),
   // A GitHub issue of the repository: it becomes the request (read with gh when the run is created).
   issue: z.int().positive().optional(),
+  // The change suggested in a conversation that the developer confirmed: the conversation links to the run.
+  from: z.strictObject({ conversation: z.string().regex(/^\d+$/), message: z.int().nonnegative(), change: z.int().nonnegative() }).optional(),
 });
 const IntentSchema = z.object({
   prompt: z.string().trim().min(1),
@@ -101,6 +106,9 @@ const NewRepoSchema = z.union([
   }),
   z.strictObject({ url: z.string().trim().min(1).max(300) }),
 ]);
+
+// Absent: the folder where the projects are (projects_dir).
+const FolderSchema = z.string().max(1024).refine((path) => isAbsolute(path) && !path.includes('\0'), 'Informe o caminho completo da pasta (começando com /).').optional();
 
 const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
@@ -164,6 +172,7 @@ export function createApp(deps: ServerDeps): Hono {
   // The build this process runs; the files in dist/ may be newer after an update.
   const version = harnessVersion(env.harnessRoot);
   const driver = new Driver(env, deps.driveFn ?? drive);
+  const turns = new Turns(env);
   const hosts = new Set([`127.0.0.1:${deps.port}`, `localhost:${deps.port}`]);
   const origins = new Set([...hosts].map((h) => `http://${h}`));
 
@@ -339,6 +348,17 @@ export function createApp(deps: ServerDeps): Hono {
     }
   });
 
+  // The folders of one folder, for the dialog that picks a repository: names only, nothing is read or registered.
+  app.get('/api/folders', async (c) => {
+    const asked = FolderSchema.safeParse(c.req.query('path'));
+    if (!asked.success) return c.json({ error: asked.error.issues[0]!.message }, 400);
+    try {
+      return c.json(await listFolders(asked.data ?? projectsDir(env.config, env.harnessRoot), loadRepos(env.home).map((repo) => repo.path)));
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
   // The registered repositories, most recent use first. No default: `repo` is always null.
   app.get('/api/info', (c) => {
     const details = byRecentUse(loadRepos(env.home), listRuns(env, Number.MAX_SAFE_INTEGER)).map(
@@ -350,11 +370,13 @@ export function createApp(deps: ServerDeps): Hono {
   let lastChecks: { repo: string | undefined; at: number; checks: CheckResult[] } | undefined;
 
   // A server whose code is older than dist/ serves a UI it cannot answer: `orc panel` asks it to stop
-  // and starts the new build, but never while this server drives a run.
+  // and starts the new build, but never while this server drives a run or answers a conversation.
   app.post('/api/shutdown', (c) => {
     if (!deps.shutdown) return c.json({ error: 'shutdown not available' }, 501);
     const busy = driver.activeRun();
     if (busy) return c.json({ error: `Driving run ${busy}` }, 409);
+    const answering = turns.activeId();
+    if (answering) return c.json({ error: `Answering conversation ${answering}` }, 409);
     setTimeout(deps.shutdown, 50);
     return c.json({ stopping: true }, 202);
   });
@@ -408,7 +430,7 @@ export function createApp(deps: ServerDeps): Hono {
     });
   });
 
-  app.get('/api/costs', (c) => c.json(costSummary(listRuns(env, Number.MAX_SAFE_INTEGER), env.now())));
+  app.get('/api/costs', (c) => c.json(costSummary(listRuns(env, Number.MAX_SAFE_INTEGER), env.now(), turns.store.list())));
 
   app.get('/api/pipelines/:id', (c) => {
     const id = c.req.param('id');
@@ -421,6 +443,8 @@ export function createApp(deps: ServerDeps): Hono {
     const parsed = schema.safeParse(await c.req.json().catch(() => ({})));
     return parsed.success ? parsed.data : c.json({ error: z.prettifyError(parsed.error) }, 400);
   };
+  conversationRoutes(app, turns, body);
+
   const startIfFree = (c: Context, run: Run) => {
     const busy = driver.busyWith(run.repo);
     if (busy) return c.json({ error: `Repository busy with run ${busy}` }, 409);
@@ -462,7 +486,9 @@ export function createApp(deps: ServerDeps): Hono {
         ...(input.knowledge ? { knowledge: input.knowledge } : {}),
         ...(input.issue ? { issue: input.issue } : {}),
       };
-      return startIfFree(c, createRun(env, args));
+      const run = createRun(env, args);
+      if (input.from && turns.store.has(input.from.conversation)) turns.store.linkRun(input.from.conversation, input.from.message, input.from.change, run.run_id);
+      return startIfFree(c, run);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }

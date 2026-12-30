@@ -1,5 +1,5 @@
-import type { AssemblerContext, GateSpec, InstructionFile } from '../config/assembler.js';
-import { assembleGate, isolationViolations, repoInstructions } from '../config/assembler.js';
+import type { AssembledGate, AssemblerContext, CockpitSpec, GateSpec, InstructionFile } from '../config/assembler.js';
+import { assembleCockpit, assembleGate, isolationViolations, repoInstructions } from '../config/assembler.js';
 import type { LlmGate } from '../config/config.js';
 import { KnowledgeSnapshotSchema, PlanOutputSchema, RepoLessonsSchema, parseArtifact, type Tokens } from '../config/schemas.js';
 import { citedRefs, knowledgeGate, knowledgeSection, selectKnowledge, type KnowledgeExplanation } from '../knowledge/knowledge.js';
@@ -16,7 +16,7 @@ import {
 } from '../lessons/lessons.js';
 import { addTokens } from '../maestro/engine.js';
 import type { GateContext } from '../maestro/engine.js';
-import { parseInit, type InitInfo, type RunnerOptions, type RunnerResult, type StreamMessage } from '../runner/gate-runner.js';
+import { parseInit, type InitInfo, type PermissionAnswer, type PermissionRequest, type RunnerOptions, type RunnerResult, type StreamMessage } from '../runner/gate-runner.js';
 
 export type ClaudeFn = (options: RunnerOptions) => Promise<RunnerResult>;
 
@@ -159,6 +159,88 @@ function summarizeInput(input: unknown): Record<string, unknown> {
   return summary;
 }
 
+interface SessionWatch {
+  signal?: AbortSignal;
+  onInit?: (init: InitInfo) => void;
+  onToolUse?: (use: { id: string; name: string; input: unknown }) => void;
+  onToolResult?: (result: { id: string; ok: boolean }) => void;
+  // Only a conversation has someone to ask; a gate's session is never given this.
+  onPermission?: (request: PermissionRequest) => Promise<PermissionAnswer>;
+}
+
+interface CheckedSession {
+  result: RunnerResult;
+  init?: InitInfo;
+  violations: string[];
+  contextTokens?: number;
+  advisorCalls: number;
+}
+
+// The only place a session starts, for gates and conversations alike: it is stopped at the first message if it
+// loaded anything outside what the assembler expects. Callers decide how to record the violations.
+async function checkedSession(claude: ClaudeFn, assembled: Pick<AssembledGate, 'options' | 'expected'>, watch: SessionWatch): Promise<CheckedSession> {
+  const controller = new AbortController();
+  if (watch.signal?.aborted) controller.abort();
+  const stop = () => controller.abort();
+  watch.signal?.addEventListener('abort', stop, { once: true });
+  const session: Omit<CheckedSession, 'result'> = { violations: [], advisorCalls: 0 };
+
+  const onMessage = (message: StreamMessage) => {
+    if (message.type === 'system' && message.subtype === 'init') {
+      const init = parseInit(message);
+      session.init = init;
+      session.violations = isolationViolations(init, assembled.expected);
+      // Without the tool the session would run to the end and return no structured output.
+      if (assembled.options.jsonSchema && !init.tools.includes('StructuredOutput')) {
+        session.violations.push('the StructuredOutput tool was not registered (rejected --json-schema?)');
+      }
+      if (session.violations.length) controller.abort();
+      watch.onInit?.(init);
+    }
+    const content = (message.message as { content?: unknown } | undefined)?.content;
+    const blocks = (Array.isArray(content) ? content : []) as { type?: string; id?: string; name?: string; input?: unknown; tool_use_id?: string; is_error?: boolean }[];
+    if (message.type === 'assistant') {
+      const tokens = firstTurnTokens(message);
+      if (session.contextTokens === undefined && tokens !== undefined) session.contextTokens = tokens;
+      for (const block of blocks) {
+        if (block.type === 'server_tool_use' && block.name === 'advisor') session.advisorCalls++;
+        if (block.type === 'tool_use' && block.name && block.name !== 'StructuredOutput') {
+          watch.onToolUse?.({ id: block.id ?? '', name: block.name, input: block.input });
+        }
+      }
+    }
+    if (message.type === 'user') {
+      for (const block of blocks) if (block.type === 'tool_result' && block.tool_use_id) watch.onToolResult?.({ id: block.tool_use_id, ok: block.is_error !== true });
+    }
+  };
+
+  try {
+    const result = await claude({ ...assembled.options, signal: controller.signal, onMessage, ...(watch.onPermission ? { onPermission: watch.onPermission } : {}) });
+    return { result, ...session };
+  } finally {
+    watch.signal?.removeEventListener('abort', stop);
+  }
+}
+
+function isolationError(where: string, violations: string[]): Error {
+  const hint = violations.some((v) => v.startsWith('unexpected plugin: cc-plugin-'))
+    ? ' (a Claude Code built-in plugin: if it is harmless, add it to disabled_builtin_plugins in config.yaml)'
+    : '';
+  return new Error(`Isolation violation in ${where}: ${violations.join('; ')}${hint}`);
+}
+
+export interface CockpitDeps extends Omit<AssemblerContext, 'flavor'> {
+  claude: ClaudeFn;
+}
+
+// One message of a conversation: the same checks as a gate, with the cap of budget.message_usd and no run.
+export async function callCockpit(deps: CockpitDeps, spec: CockpitSpec, watch: Omit<SessionWatch, 'onInit'>): Promise<{ result: RunnerResult; model: string }> {
+  const assembled = assembleCockpit(spec, deps);
+  const { result, violations } = await checkedSession(deps.claude, assembled, watch);
+  if (violations.length) throw isolationError('the conversation', violations);
+  return { result, model: assembled.model };
+}
+
 // Runs one Claude Code session for a gate: assembles flags, enforces isolation, logs tool calls.
 export async function callClaude(
   ctx: GateContext,
@@ -179,38 +261,13 @@ export async function callClaude(
   );
   const instructions = spec.resume ? [] : repoInstructions(run.worktree, prepared.files);
 
-  const controller = new AbortController();
-  if (deps.signal?.aborted) controller.abort();
-  deps.signal?.addEventListener('abort', () => controller.abort(), { once: true });
-  let violations: string[] = [];
-  let contextTokens: number | undefined;
-  let advisorCalls = 0;
-  let init: InitInfo | undefined;
-
-  const onMessage = (message: StreamMessage) => {
-    if (message.type === 'system' && message.subtype === 'init') {
-      init = parseInit(message);
-      violations = isolationViolations(init, assembled.expected);
-      // Without the tool the session would run to the end and return no structured output.
-      if (spec.jsonSchema && !init.tools.includes('StructuredOutput')) {
-        violations.push('the StructuredOutput tool was not registered (rejected --json-schema?)');
-      }
-      if (violations.length) controller.abort();
-      if (init.claudeCodeVersion) run.claude_code_version = init.claudeCodeVersion;
-    }
-    if (message.type === 'assistant') {
-      contextTokens ??= firstTurnTokens(message);
-      const content = (message.message as { content?: unknown[] } | undefined)?.content ?? [];
-      for (const block of content as { type?: string; name?: string; input?: unknown }[]) {
-        if (block.type === 'server_tool_use' && block.name === 'advisor') advisorCalls++;
-        if (block.type === 'tool_use' && block.name !== 'StructuredOutput') {
-          store.appendEvent(run.run_id, 'tool.called', { tool: block.name, ...summarizeInput(block.input) }, ctx.gate);
-        }
-      }
-    }
-  };
-
-  const result = await deps.claude({ ...assembled.options, signal: controller.signal, onMessage });
+  const { result, init, violations, contextTokens, advisorCalls } = await checkedSession(deps.claude, assembled, {
+    ...(deps.signal ? { signal: deps.signal } : {}),
+    onInit: (loaded) => {
+      if (loaded.claudeCodeVersion) run.claude_code_version = loaded.claudeCodeVersion;
+    },
+    onToolUse: ({ name, input }) => store.appendEvent(run.run_id, 'tool.called', { tool: name, ...summarizeInput(input) }, ctx.gate),
+  });
   const previous = store.readEvents(run.run_id).filter((e) => e.type === 'context.assembled' && e.gate === ctx.gate).length;
   const report: ContextReport = {
     call: previous + 1,
@@ -240,12 +297,7 @@ export async function callClaude(
     },
   };
   store.appendEvent(run.run_id, 'context.assembled', { ...report }, ctx.gate);
-  if (violations.length) {
-    const hint = violations.some((v) => v.startsWith('unexpected plugin: cc-plugin-'))
-      ? ' (a Claude Code built-in plugin: if it is harmless, add it to disabled_builtin_plugins in config.yaml)'
-      : '';
-    throw new Error(`Isolation violation in gate "${spec.gate}": ${violations.join('; ')}${hint}`);
-  }
+  if (violations.length) throw isolationError(`gate "${spec.gate}"`, violations);
   const advisor = advisorUse(assembled.options.advisor, advisorCalls, result);
   return {
     result,

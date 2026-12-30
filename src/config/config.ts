@@ -28,12 +28,16 @@ export const ConfigSchema = z.object({
     .transform((models) => ({ ...DEFAULT_MODELS, ...models })),
   // Reviewer model when the diff calls for a deep review (sensitive paths, large change, mode full).
   review_deep_model: z.string().min(1).default('claude-opus-5-5'),
+  // The conversation: it has to understand an open request, look for what it needs and judge, so it is not a cheap one.
+  cockpit_model: z.string().min(1).default('claude-opus-5-5'),
   // D24: a stronger model the gate's session may consult (`--advisor`, claude >= 2.1.260).
   // Not merged with the default: `advisors: {}` in config.yaml turns it off.
   advisors: perGate(z.string().min(1)).default({ execute: 'claude-opus-5-5' }),
   budget: z
     .object({
       run_usd: z.number().positive().default(2),
+      // One message of a conversation in the panel.
+      message_usd: z.number().positive().default(1),
       gate_usd: perGate(z.number().positive())
         .prefault({})
         .transform((caps) => ({ ...DEFAULT_GATE_USD, ...caps })),

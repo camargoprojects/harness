@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
 import type { OrcEvent } from '../../../src/config/schemas.js';
-import { api, subscribeEvents, type RunView as RunState } from '../api';
-import { Badge, Empty, ErrorNote, Link, Tabs } from '../components';
-import { usePolling } from '../hooks';
-import { activity, duration, type GateBlock } from '../lib/activity';
+import { api, subscribeEvents } from '../api';
+import { Badge, Empty, ErrorNote } from '../components';
+import { usePolling, useRunDocs } from '../hooks';
+import { activity } from '../lib/activity';
+import { clock, docCards, fileLabel, otherFiles, pullRequest, runAnswer, stepsLine, workedSeconds, type DocCard, type DocId } from '../lib/answer';
 import { mergeEvents } from '../lib/events';
-import { RESULT_LABEL, STATUS_LABEL, money, runTone, shortModel } from '../lib/format';
-import { gatePath } from '../lib/route';
-import { ChecksPanel, PlanPanel, ReviewPanel } from './ArtifactPanels';
-import { ContextPanel } from './ContextPanel';
-import { DiffPanel } from './DiffPanel';
-import { GraphPanel } from './GraphPanel';
-import { RunFlow } from './RunFlow';
+import { STATUS_LABEL, money, runTone } from '../lib/format';
+import { DocPanel } from './DocPanel';
+import { Markdown } from './Markdown';
+import { Request } from './Request';
 import { RunActions } from './RunActions';
+import { RunFlow } from './RunFlow';
+import { RunSteps } from './RunSteps';
 
 export function useRunEvents(id: string): OrcEvent[] {
   const [events, setEvents] = useState<OrcEvent[]>([]);
@@ -23,147 +23,161 @@ export function useRunEvents(id: string): OrcEvent[] {
   return events;
 }
 
-const time = (iso: string) => iso.slice(11, 19);
-const TOOLS_SHOWN = 6;
-
-function GateEntry({ block, run, onContext }: { block: GateBlock; run: RunState; onContext: (seq: number) => void }) {
-  const [open, setOpen] = useState(false);
-  const state = run.gates[block.gate as keyof typeof run.gates];
-  const running = !block.endedAt;
-  const failed = block.status === 'failed';
-  const result = block.result ? (RESULT_LABEL[block.result] ?? block.result) : undefined;
-  const tools = open ? block.tools : block.tools.slice(0, TOOLS_SHOWN);
+function CardButton({ card, open, onClick }: { card: DocCard; open: boolean; onClick: () => void }) {
   return (
-    <div className="flex gap-3">
-      <div className="w-16 shrink-0 pt-px font-mono text-[12px] text-fg-subtle">{time(block.startedAt)}</div>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <Link to={gatePath(run.run_id, block.gate)} className="font-semibold text-fg hover:text-accent">
-            {block.gate}
-            {block.attempt > 1 ? ` ${block.attempt}` : ''}
-          </Link>
-          <span className="text-[12px] text-fg-subtle">
-            {[state?.model && shortModel(state.model), block.costUsd > 0 && money(block.costUsd), block.endedAt && duration(block.startedAt, block.endedAt)]
-              .filter(Boolean)
-              .join(' · ')}
-          </span>
-          <span className={`text-[12px] ${running ? 'text-accent' : failed || block.result === 'fail' ? 'text-bad' : 'text-good'}`}>
-            {running ? 'rodando...' : failed ? 'falhou' : result}
-          </span>
-        </div>
-        {block.contexts.map((c) => (
-          <button key={c.seq} onClick={() => onContext(c.seq)} className="block text-left text-[12px] text-fg-muted hover:text-accent">
-            {c.text}
-          </button>
-        ))}
-        {block.notes.map((n) => (
-          <p key={n.seq} className={`text-[12px] ${{ neutral: 'text-fg-muted', good: 'text-good', bad: 'text-bad', waiting: 'text-warn' }[n.tone]}`}>
-            {n.text}
-          </p>
-        ))}
-        {block.tools.length > 0 && (
-          <div className="mt-1.5 overflow-hidden rounded-lg border border-line bg-surface font-mono text-[12px]">
-            {tools.map((t) => (
-              <div key={t.seq} className="truncate border-b border-line/60 px-2.5 py-1 last:border-b-0" title={t.text}>
-                <span className="text-fg">{t.tool}</span> <span className="text-fg-muted">{t.text.slice(t.tool.length + 1)}</span>
-              </div>
-            ))}
-            {block.tools.length > TOOLS_SHOWN && (
-              <button onClick={() => setOpen(!open)} className="w-full px-2.5 py-1 text-left font-sans text-fg-subtle hover:text-fg">
-                {open ? 'mostrar menos' : `mais ${block.tools.length - TOOLS_SHOWN} chamadas`}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+    <button
+      onClick={onClick}
+      aria-pressed={open}
+      className={`flex min-w-0 items-center gap-3 rounded-xl border bg-surface px-3 py-2.5 text-left transition hover:bg-raised ${open ? 'border-accent' : 'border-line'}`}
+    >
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-raised text-fg-muted">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+          <path d="M14 3H6v18h12V7z" />
+          <path d="M9 12h6M9 16h6" />
+        </svg>
+      </span>
+      <span className="min-w-0">
+        <span className="block font-semibold text-fg">{card.label}</span>
+        <span className="block truncate text-[12px] text-fg-subtle">{card.detail}</span>
+      </span>
+    </button>
   );
 }
 
-type Tab = 'diff' | 'graph' | 'checks' | 'plan' | 'review' | 'context';
+function OtherFiles({ names, doc, onOpen }: { names: string[]; doc: DocId | null; onOpen: (doc: DocId) => void }) {
+  if (!names.length) return null;
+  return (
+    <details className="text-[13px] text-fg-muted">
+      <summary className="cursor-pointer hover:text-fg">{names.length === 1 ? 'Mais 1 arquivo do run' : `Mais ${names.length} arquivos do run`}</summary>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {names.map((name) => (
+          <button
+            key={name}
+            title={name}
+            onClick={() => onOpen(`file:${name}`)}
+            className={`rounded-lg border bg-surface px-2.5 py-1 hover:text-fg ${doc === `file:${name}` ? 'border-accent text-fg' : 'border-line'}`}
+          >
+            {fileLabel(name)}
+          </button>
+        ))}
+      </div>
+    </details>
+  );
+}
 
+// A run read as a conversation: the request, what the run answered, and its documents opening beside it.
 export function RunView({ id }: { id: string }) {
   const { data, error, reload } = usePolling(() => api.run(id), 2000, [id]);
   const pipelineId = data?.run.pipeline.split('@')[0];
   const { data: pipeline } = usePolling(() => (pipelineId ? api.pipeline(pipelineId) : Promise.resolve(undefined)), 0, [pipelineId]);
   const events = useRunEvents(id);
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem('orc.tab') as Tab | null) ?? 'diff');
-  const choose = (t: Tab) => {
-    localStorage.setItem('orc.tab', t);
-    setTab(t);
-  };
+  const docs = useRunDocs(id, data?.artifacts, data?.run.status, !!pipelineId && pipelineId !== 'plan-only');
+  // undefined = nothing chosen yet, so the main document opens; null = closed by the developer.
+  const [chosen, setChosen] = useState<DocId | null>();
+  const [wide, setWide] = useState(false);
   const [contextSeq, setContextSeq] = useState<number>();
-  const openContext = (seq: number) => {
-    setContextSeq(seq);
-    choose('context');
-  };
 
   if (error && !data) return <div className="p-6"><ErrorNote message={error} /></div>;
   if (!data) return <Empty>Carregando...</Empty>;
   const { run, prompt, artifacts, gate_caps } = data;
+  const live = run.status === 'running' || run.status === 'queued';
   const items = activity(events, run.worktree);
-  const ended = Object.values(run.gates).reduce((max, g) => (g?.ended_at && g.ended_at > max ? g.ended_at : max), run.created_at);
+  const cards = docs ? docCards(run, docs) : [];
+  const doc = chosen === undefined ? (live ? null : (cards[0]?.id ?? null)) : chosen;
+  const answer = docs ? runAnswer(run, docs) : null;
+  const pr = pullRequest(docs?.delivery);
   const title = run.task ?? prompt?.split('\n')[0] ?? `Run ${run.run_id}`;
+  const open = (next: DocId) => setChosen(next);
+  const openContext = (seq: number) => {
+    setContextSeq(seq);
+    open('context');
+  };
+  const close = () => {
+    setChosen(null);
+    setWide(false);
+  };
 
   return (
-    <div className="flex h-full flex-col xl:flex-row">
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col border-line xl:border-r">
-        <header className="flex min-h-13 items-center gap-x-3 border-b border-line bg-surface px-5 py-2">
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={prompt ?? ''}>{title}</h1>
-          <Badge tone={runTone(run.status)}>{STATUS_LABEL[run.status]}</Badge>
-          <span className="shrink-0 font-mono text-[12px] text-fg-muted">
-            {money(run.budget.spent_usd)} <span className="text-fg-subtle">de {money(run.budget.limit_usd, 2)}</span> · {duration(run.created_at, ended)}
-          </span>
-        </header>
+    <div className="flex h-full flex-col">
+      <header className="flex min-h-13 shrink-0 items-center gap-x-3 border-b border-line bg-surface px-5 py-2">
+        <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={prompt ?? ''}>{title}</h1>
+        <Badge tone={runTone(run.status)}>{STATUS_LABEL[run.status]}</Badge>
+        <span className="shrink-0 font-mono text-[12px] text-fg-muted">
+          {money(run.budget.spent_usd)} <span className="text-fg-subtle">de {money(run.budget.limit_usd, 2)}</span> · {clock(workedSeconds(items))}
+        </span>
+      </header>
 
-        {pipeline && (
-          <div className="border-b border-line bg-surface px-5 py-3">
-            <RunFlow pipeline={pipeline} run={run} events={events} onOpen={() => choose('graph')} />
+      <div className="relative flex min-h-0 flex-1">
+        <section className={`min-w-0 flex-1 flex-col ${wide && doc ? 'hidden' : 'flex'}`}>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto flex max-w-[680px] flex-col gap-4 px-6 py-7">
+              {prompt && <Request prompt={prompt} />}
+              {live && pipeline && <RunFlow pipeline={pipeline} run={run} events={events} onOpen={() => open('graph')} />}
+              {live ? (
+                <RunSteps items={items} run={run} onContext={openContext} />
+              ) : (
+                items.length > 0 && (
+                  <button onClick={() => open('steps')} className="group self-start text-[13px] text-fg-muted">
+                    {stepsLine(items)} <span className="ml-1 text-fg-subtle group-hover:text-accent">ver andamento ›</span>
+                  </button>
+                )
+              )}
+              {answer && <Markdown className="text-[15px]">{answer}</Markdown>}
+              {run.error && <ErrorNote message={`Erro: ${run.error}`} />}
+              {pr && (
+                <a
+                  href={pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-8 items-center self-start rounded-lg bg-accent-strong px-3 text-[13px] font-medium text-white hover:brightness-110"
+                >
+                  Abrir o {pr.label}
+                </a>
+              )}
+              {cards.length > 0 && (
+                <div className={`grid gap-2 ${cards.length > 1 ? 'sm:grid-cols-2' : ''}`}>
+                  {cards.map((card) => (
+                    <CardButton key={card.id} card={card} open={doc === card.id} onClick={() => open(card.id)} />
+                  ))}
+                </div>
+              )}
+              {!live && docs && <OtherFiles names={otherFiles(artifacts)} doc={doc} onOpen={open} />}
+            </div>
           </div>
-        )}
-
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {prompt && <p className="rounded-xl border border-line bg-surface px-4 py-3 whitespace-pre-wrap text-fg-muted">{prompt}</p>}
-          {items.map((item) =>
-            item.kind === 'gate' ? (
-              <GateEntry key={item.key} block={item} run={run} onContext={openContext} />
-            ) : (
-              <div key={item.key} className="flex gap-3 text-[12px] text-fg-subtle">
-                <span className="w-16 shrink-0 font-mono">{time(item.at)}</span>
-                <span>{item.text}</span>
-              </div>
-            ),
+          {run.status !== 'succeeded' && run.status !== 'aborted' && (
+            <footer className="shrink-0 border-t border-line bg-surface px-5 py-3">
+              <RunActions run={run} prompt={prompt} onDone={() => void reload()} />
+            </footer>
           )}
-          {run.error && <ErrorNote message={`Erro: ${run.error}`} />}
-        </div>
+        </section>
 
-        <footer className="border-t border-line bg-surface px-5 py-3">
-          <RunActions run={run} onDone={() => void reload()} />
-        </footer>
-      </section>
-
-      <section className="flex min-h-[32rem] w-full shrink-0 flex-col bg-surface xl:w-[46%] xl:max-w-[760px] xl:min-w-[520px]">
-        <Tabs<Tab>
-          value={tab}
-          onChange={choose}
-          tabs={[
-            { id: 'diff', label: 'Mudanças' },
-            { id: 'graph', label: 'Grafo' },
-            { id: 'checks', label: 'Checks' },
-            { id: 'plan', label: 'Plano' },
-            { id: 'review', label: 'Review' },
-            { id: 'context', label: 'Contexto' },
-          ]}
-        />
-        <div className="min-h-0 flex-1">
-          {tab === 'diff' && <DiffPanel id={id} artifacts={artifacts} />}
-          {tab === 'graph' && (pipeline ? <GraphPanel pipeline={pipeline} run={run} events={events} caps={gate_caps} /> : <Empty>Carregando o pipeline...</Empty>)}
-          {tab === 'checks' && <ChecksPanel id={id} artifacts={artifacts} />}
-          {tab === 'plan' && <PlanPanel id={id} artifacts={artifacts} />}
-          {tab === 'review' && <ReviewPanel id={id} artifacts={artifacts} />}
-          {tab === 'context' && <ContextPanel events={events} selected={contextSeq} onSelect={setContextSeq} />}
-        </div>
-      </section>
+        {doc && (
+          // On a narrow window the document covers the conversation, so only one the developer opened shows.
+          <section
+            aria-label="Documento do run"
+            className={`min-w-0 flex-col bg-surface ${chosen === undefined ? 'hidden xl:flex' : 'absolute inset-0 z-10 flex xl:static'} ${wide ? 'xl:flex-1' : 'xl:w-[48%] xl:max-w-[780px] xl:shrink-0 xl:border-l xl:border-line'}`}
+          >
+            <DocPanel
+              doc={doc}
+              run={run}
+              docs={docs ?? {}}
+              answered={!!answer}
+              artifacts={artifacts}
+              pipeline={pipeline}
+              events={events}
+              items={items}
+              caps={gate_caps}
+              contextSeq={contextSeq}
+              onContext={openContext}
+              onSelectContext={setContextSeq}
+              onOpen={open}
+              wide={wide}
+              onWide={setWide}
+              onClose={close}
+            />
+          </section>
+        )}
+      </div>
     </div>
   );
 }

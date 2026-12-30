@@ -77,6 +77,16 @@ export const PlanOutputSchema = z.object({
   risks: z.array(nonEmpty),
 });
 
+// What the planner is asked to send: a plan or, when the request is not a change to this repository, the reason
+// (pt-BR) with empty lists. Without this way out it invented subtasks (run 0004). plan.json is always a PlanOutput.
+export const PlanOutputLlmSchema = z.object({
+  not_a_change: z.string().nullable(),
+  summary: z.string(),
+  acceptance_criteria: z.array(AcceptanceCriterionSchema),
+  subtasks: z.array(SubtaskSchema),
+  risks: z.array(nonEmpty),
+});
+
 // ---------- execute / fix ----------
 
 // summary is last on purpose: after a long summary Haiku 5.5 left out the fields that followed it
@@ -284,7 +294,8 @@ export const RunSchema = z.object({
   // Why the run is waiting (status awaiting_approval / awaiting_human).
   pause: z
     .object({
-      kind: z.enum(['approval', 'escalation', 'blocked']),
+      // not_a_change: the planner found nothing to change in the repository; a conversation answers it.
+      kind: z.enum(['approval', 'escalation', 'blocked', 'not_a_change']),
       reason: nonEmpty,
       // Ways forward the blocked agent proposed, shown as buttons.
       options: z.array(EscalationOptionSchema).max(MAX_ESCALATION_OPTIONS).optional(),
@@ -482,22 +493,120 @@ export type KnowledgeEntryMeta = z.infer<typeof KnowledgeEntryMetaSchema>;
 
 // A repository the harness may send work to. Requests name it by id, name or alias; remote is the
 // GitHub repository as github.com/<owner>/<name>, or null without one.
+const kebabId = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'use kebab-case: lowercase letters, digits and single dashes');
+const githubRemote = z.string().regex(/^github\.com\/[\w.-]+\/[\w.-]+$/, 'use github.com/<owner>/<name>');
+
 export const RepoEntrySchema = z.strictObject({
-  id: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'use kebab-case: lowercase letters, digits and single dashes'),
+  id: kebabId,
   name: nonEmpty,
   aliases: z.array(nonEmpty).default([]),
   path: nonEmpty.refine((path) => path.startsWith('/'), 'use an absolute path'),
-  remote: z.string().regex(/^github\.com\/[\w.-]+\/[\w.-]+$/, 'use github.com/<owner>/<name>').nullable(),
+  remote: githubRemote.nullable(),
   added_at: isoDate,
 });
 export const RepoRegistrySchema = z.array(RepoEntrySchema).refine(hasUniqueIds, 'repository ids must be unique');
 export type RepoEntry = z.infer<typeof RepoEntrySchema>;
 
+// products/<id>/product.yaml in the harness: a product and its repositories, by GitHub remote. The target
+// repository never says which product it belongs to.
+export const ProductFileSchema = z.strictObject({
+  id: kebabId,
+  name: nonEmpty,
+  aliases: z.array(nonEmpty).default([]),
+  repos: z.array(githubRemote).refine((repos) => new Set(repos.map((r) => r.toLowerCase())).size === repos.length, 'a repository is listed twice'),
+});
+export type ProductFile = z.infer<typeof ProductFileSchema>;
+
+// ---------- conversations (~/.orchestrator/conversations/<id>.json) ----------
+
+export const MAX_SUGGESTIONS = 3;
+export const MAX_CHANGES = 5;
+export const MAX_MISSING = 5;
+
+// A change to a repository that the answer leads to. It becomes a run only when the developer confirms it.
+export const CockpitChangeSchema = z.object({
+  repo: nonEmpty,
+  kind: z.enum(['feature', 'review-only']),
+  title: nonEmpty,
+  request: nonEmpty,
+});
+export const CockpitSuggestionSchema = z.object({ label: nonEmpty, text: nonEmpty });
+// The long free text goes last (see ExecuteOutputSchema).
+export const CockpitOutputSchema = z.object({
+  missing: z.array(nonEmpty).max(MAX_MISSING),
+  changes: z.array(CockpitChangeSchema).max(MAX_CHANGES),
+  suggestions: z.array(CockpitSuggestionSchema).max(MAX_SUGGESTIONS),
+  reply: nonEmpty,
+});
+
+// Something the answer looked at, recorded by code from the session's tool calls. ok: null while it runs.
+export const ConversationSourceSchema = z.object({
+  kind: z.enum(['file', 'search', 'github', 'git', 'web']),
+  label: nonEmpty,
+  ok: z.boolean().nullable(),
+});
+export type ConversationSource = z.infer<typeof ConversationSourceSchema>;
+
+// Something the answer does beyond reading the projects. It waits for the developer before it runs.
+export const ConversationActionSchema = z.object({
+  // The tool call it stands for.
+  id: nonEmpty,
+  // look: only reads, but outside the registered repositories (a page, another folder).
+  kind: z.enum(['command', 'change', 'look', 'other']),
+  title: nonEmpty,
+  // Exactly what runs: the command, the lines that change, the address.
+  detail: z.string(),
+  // Leaves the machine or cannot be undone: asked even after "allow everything until it finishes".
+  always_asks: z.boolean(),
+  // refused: the developer said no. skipped: the answer ended before a decision. stopped: cut while running.
+  status: z.enum(['waiting', 'running', 'done', 'failed', 'refused', 'skipped', 'stopped']),
+});
+export type ConversationAction = z.infer<typeof ConversationActionSchema>;
+
+export const ConversationMessageSchema = z.discriminatedUnion('role', [
+  z.object({ role: z.literal('user'), at: isoDate, text: nonEmpty }),
+  z.object({
+    role: z.literal('assistant'),
+    at: isoDate,
+    ended_at: isoDate.nullable(),
+    // limit: reached the cap of one message (budget.message_usd) before it finished.
+    status: z.enum(['working', 'done', 'limit', 'stopped', 'failed']),
+    // Markdown, pt-BR; empty while there is no answer.
+    text: z.string(),
+    error: nonEmpty.nullable(),
+    sources: z.array(ConversationSourceSchema),
+    // Missing in conversations from before they could act.
+    actions: z.array(ConversationActionSchema).default([]),
+    missing: z.array(nonEmpty),
+    suggestions: z.array(CockpitSuggestionSchema),
+    changes: z.array(CockpitChangeSchema.extend({ run_id: nonEmpty.nullable() })),
+    model: nonEmpty,
+    // null: the session was cut before it reported its cost.
+    cost_usd: z.number().nonnegative().nullable(),
+  }),
+]);
+export type ConversationMessage = z.infer<typeof ConversationMessageSchema>;
+export type ConversationAnswer = Extract<ConversationMessage, { role: 'assistant' }>;
+
+export const ConversationSchema = z.object({
+  id: z.string().regex(/^\d+$/),
+  title: nonEmpty,
+  created_at: isoDate,
+  updated_at: isoDate,
+  // The Claude Code session that holds the context, resumed by the next message.
+  session_id: nonEmpty.nullable(),
+  messages: z.array(ConversationMessageSchema).min(1),
+});
+export type Conversation = z.infer<typeof ConversationSchema>;
+
 export const exportedSchemas = {
+  'conversation': ConversationSchema,
+  'cockpit-output': CockpitOutputSchema,
   'repo-lessons': RepoLessonsSchema,
   'knowledge': KnowledgeSnapshotSchema,
   'project': ProjectArtifactSchema,
   'repos': RepoRegistrySchema,
+  'product': ProductFileSchema,
   'request': RequestSchema,
   'classify-output': ClassifyOutputSchema,
   'plan-output': PlanOutputSchema,

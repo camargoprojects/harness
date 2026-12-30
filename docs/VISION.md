@@ -30,19 +30,24 @@ Pastas do lugar A:
 ### Cockpit: uma entrada para qualquer pedido
 
 - Duas entradas com as mesmas regras: o chat do Claude Code no repositório do harness e uma conversa no painel. As duas usam a mesma skill e o mesmo bloco de orquestração do `CLAUDE.md`; no painel, o cockpit roda pelo runner, com orçamento por mensagem.
-- Quem interpreta o pedido é o modelo, não uma regex. O modelo propõe; o código confere.
-- O cockpit nunca escreve num repositório registrado: um hook PreToolUse bloqueia a edição nesses caminhos. O código de um repositório alvo só muda por run, e quem commita é o Maestro.
+- Pedir algo ao harness funciona como pedir a um bom engenheiro do time. Ele entende o que o dev quer decidir, busca a informação onde ela estiver (código, GitHub, git, documentos, runs anteriores), responde no formato que o assunto pede, mostra no que se baseou, diz o que não conseguiu ver e deixa a conversa continuar.
+- **Investigar é livre; agir passa pelo dev.** Não há lista de tipos de pedido aceitos: um plano, uma prioridade, uma comparação ou um diagnóstico são respondidos na própria conversa, sobre qualquer assunto do projeto. O plano com subtarefas é interno ao run, para quando o código vai mudar.
+- **O harness centraliza a execução.** O que o dev pede para fazer, a conversa do painel faz: commit, push, issue, comando, arquivo, página da internet. Ela tem o terminal, os arquivos e a rede da máquina, sem lista do que pode. Cada comando, mudança de arquivo ou página aparece na tela exatamente como vai rodar e só roda se o dev permitir, um a um ou tudo até a resposta terminar. O que sai da máquina ou não tem volta (push, publicação, exclusão) pergunta sempre.
+- **O run é para mudança que merece plano, testes e review** (uma feature, uma issue inteira). Um ajuste pequeno, pedido na conversa, é feito direto na cópia de trabalho do dev.
+- Quem interpreta o pedido é o modelo, não uma regex. O modelo propõe; o código confere. A permissão também é do código: a sessão para e pergunta ao painel que a iniciou, que só responde com o clique do dev.
+- No chat do Claude Code quem pede a permissão é o próprio Claude Code, e um hook PreToolUse bloqueia a edição de arquivos nos outros repositórios registrados. Dentro de um run, quem commita é o Maestro.
 - Toda pergunta ao dev, do cockpit ou de um run parado, vem com 2 ou 3 opções em botão; o texto livre fica recolhido.
+
+Exemplos do que acontece, sem ser uma lista fechada:
 
 | Pedido | Exemplo | O que acontece | Gasta |
 |---|---|---|---|
 | Executar | "mude o endpoint de cadastro no repo da diaconia node"; "faça a issue 12 do diaconia node" | Resolve o repositório, mostra o resumo com os botões Executar / Só planejar e roda `feature` ou `plan-only` | Run, com orçamento |
 | Revisar | "revise a branch X do diaconia angular" | Resolve o repositório e o alvo e roda `review-only` | Run |
-| Dúvida sobre um repositório | "como funciona o cadastro no diaconia node?" | O cockpit lê o código, só leitura, e responde com `arquivo:linha` | Só a conversa |
-| Dúvida sobre o harness ou a base | "qual a próxima issue do harness?"; "o que a base da diaconia diz sobre doação?" | Consulta issues, docs e `products/*/knowledge` | Só a conversa |
-| Ambíguo (cabe em mais de uma linha acima) | "dá uma olhada no cadastro do diaconia node" | Pergunta com 2 ou 3 botões | Nada |
+| Qualquer outro | "monta um plano para lançar a v1"; "o que fazer primeiro esta semana?"; "como funciona o cadastro no diaconia node?"; "por que o último run falhou?" | Investiga nas fontes de que o pedido depende e responde na conversa, com as fontes à vista | Só a conversa |
+| Pouco claro | "dá uma olhada no cadastro do diaconia node" | Segue a leitura mais provável, diz qual foi e oferece as outras em até 3 botões | Só a conversa |
 
-O código confere quatro coisas antes de um run: o repositório está registrado, há evidência dele (abaixo), o pipeline é válido e há orçamento. Pergunta nunca cria run.
+O código confere quatro coisas antes de um run: o repositório está registrado, há evidência dele (abaixo), o pipeline é válido e há orçamento. Nenhum run começa sem a confirmação do dev.
 
 ### Repositório alvo: só com evidência
 

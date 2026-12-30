@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { api, type RunView } from '../api';
 import { Button, ErrorNote, inputClass } from '../components';
-import { pauseView, projectApprovalCommands } from '../lib/format';
+import { navigate } from '../hooks';
+import { notAChange, pauseView, projectApprovalCommands } from '../lib/format';
+import { conversationPath } from '../lib/route';
 
 // The decisions a person can take on a run, by state (same rules as the CLI).
-export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }) {
+export function RunActions({ run, prompt, onDone }: { run: RunView; prompt?: string | null; onDone: () => void }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -22,9 +24,24 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
     }
   };
 
+  // The run has nothing left to do: its request goes on as a conversation, which can answer it.
+  const converse = async (request: string) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { id } = await api.ask(request);
+      await api.act(run.run_id, 'abort');
+      navigate(conversationPath(id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
   const canAbort = !['succeeded', 'failed', 'aborted'].includes(run.status);
   const commands = projectApprovalCommands(run);
   const paused = pauseView(run);
+  const question = notAChange(run);
   return (
     <div className="space-y-2">
       {commands ? (
@@ -41,13 +58,27 @@ export function RunActions({ run, onDone }: { run: RunView; onDone: () => void }
           </ul>
         </div>
       ) : (
-        run.pause && !paused && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>
+        run.pause && !paused && !question && <p className="text-sm text-warn">Motivo: {run.pause.reason}</p>
       )}
       {run.status === 'awaiting_approval' && (
         <div className="flex flex-wrap items-center gap-2">
           <input className={inputClass} placeholder="Nota (opcional)" value={text} onChange={(e) => setText(e.target.value)} />
           <Button kind="primary" disabled={busy} onClick={() => void act('approve', text ? { note: text } : {})}>Aprovar</Button>
           <Button kind="danger" disabled={busy} onClick={() => void act('reject', text ? { note: text } : {})}>Rejeitar</Button>
+        </div>
+      )}
+      {question && (
+        <div className="space-y-3">
+          <p className="text-[15px] font-medium text-warn">Este pedido não é uma mudança de código.</p>
+          <p className="text-[14px] text-fg-muted">{question}</p>
+          <div className="flex flex-wrap gap-2">
+            {prompt && (
+              <Button kind="primary" disabled={busy} onClick={() => void converse(prompt)}>
+                Continuar como conversa
+              </Button>
+            )}
+            <Button disabled={busy} onClick={() => void act('resume')}>Tentar de novo</Button>
+          </div>
         </div>
       )}
       {paused && (

@@ -38,7 +38,7 @@ function describe(event: OrcEvent): string {
     case 'escalation.raised':
       return `escalado: ${str(d.reason)}`;
     case 'delivery.completed':
-      return `entregue${d.pr_url ? `: ${str(d.pr_url)}` : d.path ? `: ${str(d.path)}` : ''}`;
+      return `entregue${d.pr_url ? `: ${str(d.pr_url)}` : d.path ? `: ${str(d.path).split('/').at(-1)}` : ''}`;
     case 'lesson.proposed':
       return `lição proposta: ${str(d.title)}`;
     case 'lesson.loaded':

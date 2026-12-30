@@ -18,4 +18,5 @@ paths:
 - Invariant 4: pass/fail is computed in code (f158167, `src/gates/review.ts` `decide`, `src/gates/verify.ts` `all_green`) → a model's verdict is never the result → `test/gates-units.test.ts`, `test/schemas.test.ts`
 - Invariant 6: every LLM call has a budget and an isolation check (f158167, `src/gates/llm.ts` `callClaude`) → gates never call the runner directly; a gate over budget pauses the run → `test/pipeline.test.ts`
 - Invariant 7: the review runs in a fresh, read-only session (f158167, `src/gates/review.ts`) → never `--resume` of the executor's session; read-only tools → `test/pipeline.test.ts`, `test/assembler.test.ts`
+- Planner's way out (#52, `src/gates/plan.ts`, `PlanOutputLlmSchema`) → a request that changes nothing in the repository stops the run with the reason (`pause.kind: not_a_change`) and no `plan.json`; it never gets an invented plan → `test/cockpit.test.ts`
 - Test protection (f158167, 2dd9bb7, `src/gates/checks.ts` `modifiedExistingTests`) → changing or removing an existing test blocks the run; appended tests and a widened import are allowed → `test/gates-units.test.ts`

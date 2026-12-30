@@ -58,6 +58,8 @@ export function waitingLabel(run: Pick<Run, 'status' | 'current_gate' | 'pause'>
       return `escalado em ${gate}`.trim();
     case 'blocked':
       return `bloqueado em ${gate}`.trim();
+    case 'not_a_change':
+      return 'não é mudança de código';
     default:
       return STATUS_LABEL[run.status];
   }
@@ -99,6 +101,11 @@ export function projectApprovalCommands(run: Pick<Run, 'current_gate' | 'pause'>
   return reason.startsWith(PROJECT_APPROVAL) ? reason.slice(PROJECT_APPROVAL.length).split('; ') : null;
 }
 
+// The planner found nothing to change in the repository; its reason is already in pt-BR. A conversation answers it.
+export function notAChange(run: Pick<Run, 'status' | 'pause'>): string | null {
+  return run.status === 'awaiting_human' && run.pause?.kind === 'not_a_change' ? run.pause.reason : null;
+}
+
 export interface PauseView {
   headline: string;
   options: { label: string; guidance: string }[];
@@ -117,7 +124,7 @@ const STOPPED_AT: Partial<Record<string, string>> = {
 // What a run waiting on the developer shows: a pt-BR headline and up to 3 ways forward as buttons.
 // The engine's reason (English) stays available as details, never as the main text.
 export function pauseView(run: Pick<Run, 'status' | 'current_gate' | 'pause'>): PauseView | null {
-  if (run.status !== 'awaiting_human' || !run.pause) return null;
+  if (run.status !== 'awaiting_human' || !run.pause || notAChange(run)) return null;
   const options = run.pause.options ?? [];
   const reason = run.pause.reason;
   const where = STOPPED_AT[run.current_gate ?? ''] ?? 'O run parou';

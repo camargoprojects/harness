@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { detectFlavor } from '../config/flavor.js';
 import { PROJECT_FILE, isProjectApproved, parseProjectFile, projectCommands, projectHash, readProjectFile } from '../config/project.js';
+import { listProducts } from '../config/products.js';
 import { byRecentUse, loadRepos, resolveRepo } from '../config/repos.js';
 import type { ProjectFile, RepoEntry, RepoEvidence, ReviewTarget } from '../config/schemas.js';
 import { diffStats, git, reviewTarget } from '../maestro/workspace.js';
@@ -86,7 +87,11 @@ export function requestRepo(env: Env, args: RepoRequest): { repo: RepoEntry; evi
     const run = env.store.load(args.followUp);
     followUp = { run_id: run.run_id, repo: existsSync(run.repo) ? realpathSync(run.repo) : run.repo };
   }
-  const result = resolveRepo(args.prompt, recent, { ...(args.chosen !== undefined ? { chosen: args.chosen } : {}), ...(followUp ? { followUp } : {}) });
+  const result = resolveRepo(args.prompt, recent, {
+    ...(args.chosen !== undefined ? { chosen: args.chosen } : {}),
+    ...(followUp ? { followUp } : {}),
+    products: listProducts(env.harnessRoot),
+  });
   if (result.status === 'resolved' && (!suggested || result.repo === suggested)) return { repo: result.repo, evidence: result.evidence };
   // The suggestion goes first; a request that points elsewhere offers both.
   const options = result.status === 'resolved' ? [result.repo] : result.options;

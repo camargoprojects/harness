@@ -7,6 +7,7 @@ import {
   approve,
   addRepoLink,
   clean,
+  harnessRoot,
   createRun,
   defaultEnv,
   draft,
@@ -63,7 +64,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps): Command {
     .description('Check the required tools and, with --repo, the size of the repo\'s CLAUDE.md')
     .option('--repo <path>', 'target repository whose CLAUDE.md every gate loads')
     .action(async (opts: { repo?: string }) => {
-      const results = await runChecks(deps.run, deps.nodeVersion, opts.repo);
+      const results = await runChecks(deps.run, deps.nodeVersion, opts.repo, harnessRoot);
       deps.print(formatReport(results));
       if (results.some((r) => !r.ok)) process.exitCode = 1;
     });

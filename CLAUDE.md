@@ -33,7 +33,7 @@ Touch only the files your subtask lists. Never commit, push, or edit issues.
 ## 2. Git and PRs
 
 - One issue = one run. Label `pronta`: complete spec; `interativa`: needs an interactive session.
-- PR body with `Closes #n`. Only the Maestro commits; the push is the developer's.
+- PR body with `Closes #n`. In a run only the Maestro commits; the push is the developer's.
 - Never hand-edit `schemas/*.json` or `dist/` (generated). A run never changes `.orchestrator/**`.
 - Never edit an existing test to make it pass.
 - English: code, identifiers, agent prompts, artifacts, commit messages. pt-BR: everything the user
@@ -51,10 +51,10 @@ Architecture invariants, enforced where noted; if a change needs to break one, s
    `store.writeArtifact`; never through conversation or globals.
 4. Pass/fail is computed in code (`decide()` in `src/gates/review.ts`, `all_green` in
    `src/gates/verify.ts`), never taken from a model's verdict.
-5. Only the Maestro commits (`commitAll` in `src/maestro/workspace.ts`); agents are denied
+5. In a run only the Maestro commits (`commitAll` in `src/maestro/workspace.ts`); gate agents are denied
    `git commit`/`git push`. (assembler test)
-6. Every LLM call goes through `callClaude` in `src/gates/llm.ts` (budget and isolation check),
-   never the runner directly. (pipeline test)
+6. Every LLM call goes through `src/gates/llm.ts` (budget and isolation check): `callClaude` for gates,
+   `callCockpit` for a conversation, never the runner directly. (pipeline and cockpit tests)
 7. The review runs in a fresh, read-only session, never `--resume` of the executor's. (pipeline test)
 8. Flavors are data: check parsers are a closed list in `src/gates/checks.ts`.
 9. Model ids live only in `src/config/config.ts` defaults; flavors and `config.yaml` override them.
@@ -63,15 +63,18 @@ Architecture invariants, enforced where noted; if a change needs to break one, s
 Also: subprocesses use `execFile`/`execFileSync`/`spawn` with argv arrays, never a shell
 (architecture test); never weaken a guard, budget cap or isolation check to make a run pass.
 Cockpit: a Claude Code session in the harness takes any request through the `harness` skill
-(`plugins/orchestrator/`, never loaded in gate sessions). A request becomes a run only with evidence of
-its repository (`orc ask`, `orc repos resolve`) and the developer's confirmation; questions are answered
-by reading, never by a run, and a hook denies writes in the other registered repositories.
+(`plugins/orchestrator/`, never loaded in gate sessions); the panel does it through `src/cockpit`.
+Investigating is free: any request, a plan of anything included, is answered by reading whatever it needs
+(code, GitHub, git, runs). Doing has no list either: in the panel each command, file change or page runs only
+after the developer allows it on screen (`src/cockpit/actions.ts`). A run (evidence of its repository, `orc ask`,
+`orc repos resolve`, and their confirmation) is for a change that deserves a plan, tests and a review. In a
+Claude Code session a hook denies edits in the other registered repositories.
 
 ## 4. Subsystem map
 
 Each layer's rules and map of delivered features are in `.claude/rules/`, loaded when you touch its
 paths: `maestro.md` (`src/maestro`, `pipelines/`; no Claude), `runner.md`, `gates.md`, `config.md`,
-`schemas.md`, `flavors.md`, `knowledge.md`, `lessons.md`, `cli.md` (composition root), `server.md`
+`schemas.md`, `flavors.md`, `knowledge.md`, `lessons.md`, `cli.md` (composition root), `cockpit.md`, `server.md`
 (`src/server`, `ui/`), `prompts.md` (`plugins/`). Golden tasks: `src/evals`, `evals/`. Procedures:
 `.claude/skills/` (`/new-gate`, `/new-check-parser`, `/close-issue`). A PR that delivers a feature
 adds one bullet to its layer's map.

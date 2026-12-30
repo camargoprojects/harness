@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { basename, join, resolve } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { git } from '../maestro/workspace.js';
-import { parseArtifact, RepoRegistrySchema, type RepoEntry, type RepoEvidence, type Run } from './schemas.js';
+import { productOfRemote } from './products.js';
+import { parseArtifact, RepoRegistrySchema, type ProductFile, type RepoEntry, type RepoEvidence, type Run } from './schemas.js';
 
 // The repositories the harness may send work to, on this machine only: ~/.orchestrator/repos.yaml.
 export const REPOS_FILE = 'repos.yaml';
@@ -140,7 +141,7 @@ export function isRepoLink(text: string): boolean {
 }
 
 // The GitHub remote of a folder that is itself the top of a git repository; null for anything else.
-function originOf(dir: string): string | null {
+export function originOf(dir: string): string | null {
   try {
     if (realpathSync(git(dir, ['rev-parse', '--show-toplevel'])) !== realpathSync(dir)) return null;
     return normalizeRemote(git(dir, ['remote', 'get-url', 'origin']));
@@ -228,6 +229,8 @@ export interface ResolveExtra {
   chosen?: string;
   // The run the request continues, with the repository recorded in it.
   followUp?: { run_id: string; repo: string };
+  // The harness products: a product's name or alias names every repository it lists.
+  products?: ProductFile[];
 }
 
 const MAX_OPTIONS = 3;
@@ -252,10 +255,10 @@ function containing(path: string, repos: RepoEntry[]): RepoEntry | undefined {
 }
 
 // The repository a request is about, only with evidence that code checks, in this order: the developer's
-// choice, the run it continues, an absolute path, a GitHub link or owner/name equal to the remote, then the
-// id, name or an alias as whole words. One match resolves; several are the options. Without evidence it
-// asks, offering the repositories that share a word with the request, else the first ones of `repos`
-// (callers order them by recent use). It never falls back to a default.
+// choice, the run it continues, an absolute path, a GitHub link or owner/name equal to the remote, the id,
+// name or an alias as whole words, then the name or an alias of its product. One match resolves; several
+// are the options. Without evidence it asks, offering the repositories that share a word with the request,
+// else the first ones of `repos` (callers order them by recent use). It never falls back to a default.
 export function resolveRepo(request: string, repos: RepoEntry[], extra: ResolveExtra = {}): RepoResolution {
   const resolved = (repo: RepoEntry, kind: RepoEvidence['kind'], text: string): RepoResolution => ({ status: 'resolved', repo, evidence: { kind, text } });
   const ask = (options: RepoEntry[]): RepoResolution => ({ status: 'ask', options: options.slice(0, MAX_OPTIONS) });
@@ -290,11 +293,20 @@ export function resolveRepo(request: string, repos: RepoEntry[], extra: ResolveE
 
   // A path or link that matched nothing above is not a name: "github.com/other/diaconia-node" is another repository.
   const said = ` ${words(request.split(/\s+/).filter((word) => !word.includes('/')).join(' '))} `;
+  const saidOne = (candidates: string[]) => candidates.find((candidate) => words(candidate) && said.includes(` ${words(candidate)} `));
   const byName = decide(repos.flatMap((repo): [RepoEntry, string][] => {
-    const name = names(repo).find((candidate) => words(candidate) && said.includes(` ${words(candidate)} `));
+    const name = saidOne(names(repo));
     return name ? [[repo, name]] : [];
   }), 'name');
   if (byName) return byName;
+
+  // "o repo da diaconia": the product names all its repositories, so one resolves and two are the options.
+  const byProduct = decide(repos.flatMap((repo): [RepoEntry, string][] => {
+    const product = repo.remote && extra.products ? productOfRemote(extra.products, repo.remote) : undefined;
+    const name = product && saidOne([product.id, product.name, ...product.aliases]);
+    return name ? [[repo, name]] : [];
+  }), 'name');
+  if (byProduct) return byProduct;
 
   const requestWords = new Set(words(request).split(' ').filter((w) => w.length >= 3 && !GENERIC.has(w)));
   const related = repos.filter((repo) => names(repo).some((candidate) => words(candidate).split(' ').some((w) => requestWords.has(w))));

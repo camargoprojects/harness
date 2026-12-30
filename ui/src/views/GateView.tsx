@@ -1,24 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../api';
 import { Card, ErrorNote, Link } from '../components';
 import { usePolling } from '../hooks';
+import { fileLabel } from '../lib/answer';
 import { artifactsForGate, describeEvent, lessonsLoaded, toolCalls } from '../lib/events';
 import { money } from '../lib/format';
 import { runPath } from '../lib/route';
+import { FileView } from './FileView';
 import { useRunEvents } from './RunView';
 
 function Artifact({ id, name }: { id: string; name: string }) {
-  const [text, setText] = useState<string>();
-  useEffect(() => {
-    api.artifact(id, name).then(
-      (t) => setText(name.endsWith('.json') ? JSON.stringify(JSON.parse(t), null, 2) : t),
-      (e: unknown) => setText(String(e)),
-    );
-  }, [id, name]);
+  const [open, setOpen] = useState(name === 'review.json' || name === 'plan.md');
   return (
-    <details className="rounded-md border border-line" open={name === 'review.json' || name === 'plan.md'}>
-      <summary className="cursor-pointer px-3 py-2 font-mono text-sm">{name}</summary>
-      <pre className="max-h-[32rem] overflow-auto border-t border-line bg-raised p-3 text-xs whitespace-pre-wrap">{text ?? '...'}</pre>
+    <details className="rounded-md border border-line" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="cursor-pointer px-3 py-2 text-sm">
+        {fileLabel(name)} <span className="font-mono text-[12px] text-fg-subtle">{name}</span>
+      </summary>
+      {open && (
+        <div className="max-h-[36rem] overflow-auto border-t border-line px-4 py-3 text-[14px]">
+          <FileView id={id} name={name} />
+        </div>
+      )}
     </details>
   );
 }

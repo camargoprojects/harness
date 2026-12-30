@@ -15,7 +15,10 @@ interface GateProfile {
 }
 
 const READ_ONLY = ['Read', 'Grep', 'Glob'];
+// Files a conversation never reads, in any repository.
+const SECRET_FILES = ['.env', '.env.*', '*.pem', '*.key', 'id_rsa', 'id_ed25519'];
 const WRITE = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
+const WEB = ['WebSearch', 'WebFetch'];
 
 // Least privilege per gate: the reviewer cannot edit, the planner cannot run commands.
 const PROFILES: Record<LlmGate, GateProfile> = {
@@ -168,6 +171,21 @@ function effortOf(effort: RunnerOptions['effort']): Pick<RunnerOptions, 'effort'
   return effort ? { effort } : {};
 }
 
+// What every session of the harness gets, whatever its work: only the project's settings, no built-in plugins,
+// no permission prompts (what is not allowed is denied) and no auto memory.
+function isolatedSession(config: OrchestratorConfig) {
+  return {
+    settingSources: 'project,local',
+    ...(config.disabled_builtin_plugins.length
+      ? { settings: { enabledPlugins: Object.fromEntries(config.disabled_builtin_plugins.map((name) => [`${name}@builtin`, false])) } }
+      : {}),
+    permissionMode: 'dontAsk' as const,
+    timeoutMs: config.gate_timeout_min * 60_000,
+    // ORCHESTRATOR_GATE tells the repo's own hooks (e.g. the Stop check) that the verify gate owns the checks.
+    env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ORCHESTRATOR_GATE: '1' },
+  };
+}
+
 export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGate {
   const profile = PROFILES[spec.gate];
   const model = resolveModel(spec.gate, ctx, spec.model);
@@ -184,14 +202,7 @@ export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGa
     allowedTools: profile.allowed(ctx.flavor),
     disallowedTools: profile.denied(ctx.flavor),
     pluginDirs,
-    settingSources: 'project,local',
-    ...(ctx.config.disabled_builtin_plugins.length
-      ? { settings: { enabledPlugins: Object.fromEntries(ctx.config.disabled_builtin_plugins.map((name) => [`${name}@builtin`, false])) } }
-      : {}),
-    permissionMode: 'dontAsk',
-    timeoutMs: ctx.config.gate_timeout_min * 60_000,
-    // ORCHESTRATOR_GATE tells the repo's own hooks (e.g. the Stop check) that the verify gate owns the checks.
-    env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ORCHESTRATOR_GATE: '1' },
+    ...isolatedSession(ctx.config),
     ...(spec.jsonSchema ? { jsonSchema: spec.jsonSchema } : {}),
     ...(spec.resume ? { resume: spec.resume } : {}),
     ...effortOf(spec.effort ?? profile.effort),
@@ -206,6 +217,60 @@ export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGa
     expected: {
       tools: profile.tools,
       mcpServers: [],
+      plugins: pluginDirs.map(pluginName),
+      personalSkills: ctx.personalSkills,
+    },
+  };
+}
+
+export interface CockpitSpec {
+  cwd: string;
+  prompt: string;
+  // Where to look, written by code; it goes with the agent prompt so a resumed session always has the current one.
+  sources: string;
+  // The folders the file tools read without asking, besides cwd.
+  readDirs: string[];
+  // The harness's own read-only server (src/cockpit/mcp.ts): its command, and its tools by name.
+  server: { name: string; command: string; args: string[]; env: Record<string, string>; tools: string[] };
+  jsonSchema: object;
+  resume?: string;
+}
+
+// A conversation: any request, answered or carried out. Reading is free (the file tools inside cwd and readDirs,
+// GitHub and git through the harness's server, which only takes commands that read, and web searches). Everything
+// else asks the developer first, through the runner's onPermission; without someone to ask it is refused. Every
+// terminal command asks, even one that only reads: Claude Code lets `grep -r` print a file that SECRET_FILES denies.
+export function assembleCockpit(spec: CockpitSpec, ctx: Omit<AssemblerContext, 'flavor'>): Pick<AssembledGate, 'options' | 'model' | 'expected'> {
+  const { server } = spec;
+  const pluginDirs = [join(ctx.harnessRoot, 'plugins', 'orchestrator-core')];
+  const serverTools = server.tools.map((tool) => `mcp__${server.name}__${tool}`);
+  const session = isolatedSession(ctx.config);
+  const tools = [...WRITE, ...WEB];
+  return {
+    model: ctx.config.cockpit_model,
+    options: {
+      cwd: spec.cwd,
+      prompt: spec.prompt,
+      model: ctx.config.cockpit_model,
+      maxBudgetUsd: ctx.config.budget.message_usd,
+      appendSystemPrompt: `${agentPrompt(ctx.harnessRoot, 'cockpit')}\n\n${spec.sources}`,
+      tools,
+      allowedTools: [...serverTools, 'WebSearch'],
+      disallowedTools: SECRET_FILES.map((glob) => `Read(//**/${glob})`),
+      pluginDirs,
+      addDirs: spec.readDirs,
+      mcpConfig: JSON.stringify({ mcpServers: { [server.name]: { command: server.command, args: server.args, env: server.env } } }),
+      ...session,
+      permissionMode: 'default',
+      settings: { ...session.settings, permissions: { ask: ['Bash'] } },
+      // The server's tools must be in the session from the start, not behind a tool search that --tools leaves out.
+      env: { ...session.env, ENABLE_TOOL_SEARCH: 'false' },
+      jsonSchema: spec.jsonSchema,
+      ...(spec.resume ? { resume: spec.resume } : {}),
+    },
+    expected: {
+      tools: [...tools, ...serverTools],
+      mcpServers: [server.name],
       plugins: pluginDirs.map(pluginName),
       personalSkills: ctx.personalSkills,
     },

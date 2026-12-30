@@ -1,11 +1,14 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { api, type RunListItem } from './api';
 import { Dot, Link, Logo } from './components';
 import { setTheme, usePath, usePolling, useTheme } from './hooks';
 import { checkSummary } from './lib/environment';
+import type { ConversationSummary } from '../../src/server/conversations.js';
+import { conversationStatus } from './lib/cockpit';
 import { STATUS_LABEL, money, runTone, splitRuns, waitingLabel } from './lib/format';
-import { parseRoute, runPath, type Route } from './lib/route';
+import { conversationPath, parseRoute, runPath, type Route } from './lib/route';
 import { ApprovalsView } from './views/ApprovalsView';
+import { ConversationView } from './views/ConversationView';
 import { CostsView } from './views/CostsView';
 import { EnvironmentView } from './views/EnvironmentView';
 import { GateView } from './views/GateView';
@@ -49,6 +52,43 @@ function RunItem({ run: r, selected, waiting = false }: { run: RunListItem; sele
         {r.loop.fix_iterations > 0 ? ` · fix ${r.loop.fix_iterations}/${r.loop.max}` : ''}
       </div>
     </Link>
+  );
+}
+
+const CONVERSATIONS_SHOWN = 6;
+
+function ConversationItem({ conversation: c, selected }: { conversation: ConversationSummary; selected: boolean }) {
+  const { tone, label } = conversationStatus(c);
+  return (
+    <Link
+      to={conversationPath(c.id)}
+      title={`${c.title} (${label})`}
+      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${selected ? 'border-line bg-surface' : 'border-transparent hover:bg-surface/60'}`}
+    >
+      {c.status !== 'done' && <Dot tone={tone} pulse={c.active} />}
+      <span className={`min-w-0 flex-1 truncate text-fg ${selected ? 'font-semibold' : ''}`}>{c.title}</span>
+      <span className="font-mono text-[11px] text-fg-muted">{money(c.cost_usd)}</span>
+    </Link>
+  );
+}
+
+function Conversations({ selected }: { selected: string | undefined }) {
+  const { data } = usePolling(api.conversations, 3000, []);
+  const [all, setAll] = useState(false);
+  if (!data?.length) return null;
+  const shown = all ? data : data.slice(0, CONVERSATIONS_SHOWN);
+  return (
+    <>
+      <SectionTitle>Conversas</SectionTitle>
+      {shown.map((c) => (
+        <ConversationItem key={c.id} conversation={c} selected={c.id === selected} />
+      ))}
+      {data.length > CONVERSATIONS_SHOWN && (
+        <button onClick={() => setAll(!all)} className="px-2.5 py-1 text-[12px] text-fg-subtle hover:text-fg">
+          {all ? 'mostrar menos' : `mais ${data.length - CONVERSATIONS_SHOWN}`}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -103,6 +143,7 @@ function Sidebar({ route }: { route: Route }) {
             ))}
           </>
         )}
+        <Conversations selected={route.view === 'conversation' ? route.id : undefined} />
         <SectionTitle>Runs</SectionTitle>
         {runs?.length === 0 && <p className="px-2 text-[12px] text-fg-subtle">Nenhum run ainda.</p>}
         {rest.map((r) => (
@@ -112,7 +153,7 @@ function Sidebar({ route }: { route: Route }) {
       <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[12px] text-fg-muted">
         {costs && (
           <span>
-            Mês: <b className="font-semibold text-fg">{money(costs.month_usd, 2)}</b> em {costs.runs_this_month} runs
+            Mês: <b className="font-semibold text-fg">{money(costs.month_usd, 2)}</b>
           </span>
         )}
         <button
@@ -134,6 +175,7 @@ export function App() {
       <Sidebar route={route} />
       <main className="min-w-0 flex-1 overflow-hidden">
         {route.view === 'runs' && <RunsView />}
+        {route.view === 'conversation' && <ConversationView key={route.id} id={route.id} />}
         {route.view === 'run' && <RunView key={route.id} id={route.id} />}
         {route.view === 'gate' && <GateView id={route.id} gate={route.gate} />}
         {route.view === 'approvals' && <ApprovalsView />}

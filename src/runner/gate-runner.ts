@@ -13,6 +13,8 @@ export interface RunnerOptions {
   allowedTools?: string[];
   disallowedTools?: string[];
   pluginDirs?: string[];
+  // Folders besides cwd that the file tools may read.
+  addDirs?: string[];
   mcpConfig?: string;
   settingSources?: string;
   // Extra settings for this session only (--settings), e.g. turning off built-in plugins.
@@ -24,7 +26,17 @@ export interface RunnerOptions {
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   onMessage?: (message: StreamMessage) => void;
+  // Decides each tool call the permission mode would ask about. Without it, nobody is there to ask.
+  onPermission?: (request: PermissionRequest) => Promise<PermissionAnswer>;
 }
+
+export interface PermissionRequest {
+  // The tool call's id, the same of its tool_use and tool_result blocks.
+  id: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
+export type PermissionAnswer = { allow: true } | { allow: false; reason: string };
 
 export interface StreamMessage {
   type: string;
@@ -63,6 +75,17 @@ export interface RunnerResult {
   sleptMs?: number;
 }
 
+// The session's question about a tool call, as it comes on stdout; null for any other control request.
+function permissionRequest(message: StreamMessage): PermissionRequest | null {
+  const request = message.request as { subtype?: unknown; tool_name?: unknown; tool_use_id?: unknown; input?: unknown } | undefined;
+  if (request?.subtype !== 'can_use_tool' || typeof request.tool_name !== 'string') return null;
+  return {
+    id: String(request.tool_use_id ?? message.request_id),
+    tool: request.tool_name,
+    input: (request.input && typeof request.input === 'object' ? request.input : {}) as Record<string, unknown>,
+  };
+}
+
 // Builds the argv for `claude -p`. The prompt goes through stdin, never through argv or a shell.
 export function buildArgs(options: RunnerOptions): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
@@ -70,6 +93,8 @@ export function buildArgs(options: RunnerOptions): string[] {
   args.push('--max-budget-usd', String(options.maxBudgetUsd));
   args.push('--setting-sources', options.settingSources ?? 'project,local');
   if (options.settings) args.push('--settings', JSON.stringify(options.settings));
+  // The session asks through stdout and reads the answer from stdin: only the process that started it can allow anything.
+  if (options.onPermission) args.push('--input-format', 'stream-json', '--permission-prompt-tool', 'stdio');
   args.push('--strict-mcp-config');
   if (options.mcpConfig) args.push('--mcp-config', options.mcpConfig);
   // Keeps the system prompt identical across machines and runs, so the prompt cache is reused.
@@ -79,6 +104,7 @@ export function buildArgs(options: RunnerOptions): string[] {
   if (options.allowedTools?.length) args.push('--allowedTools', options.allowedTools.join(','));
   if (options.disallowedTools?.length) args.push('--disallowedTools', options.disallowedTools.join(','));
   for (const dir of options.pluginDirs ?? []) args.push('--plugin-dir', dir);
+  for (const dir of options.addDirs ?? []) args.push('--add-dir', dir);
   if (options.appendSystemPrompt) args.push('--append-system-prompt', options.appendSystemPrompt);
   if (options.jsonSchema) {
     // claude 2.1.148 silently drops the StructuredOutput tool when the schema carries a "$schema" key.
@@ -152,9 +178,14 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
   const started = Date.now();
   let slept = 0;
   let lastTick = started;
+  // Waiting for the developer's decision does not count either.
+  let asking = 0;
+  let askedAt = 0;
+  let waited = 0;
   const tick = () => {
     const now = Date.now();
-    slept += sleptBetween(lastTick, now);
+    // Time waiting for a person is already left out below.
+    if (!asking) slept += sleptBetween(lastTick, now);
     lastTick = now;
   };
   const heartbeat = setInterval(tick, HEARTBEAT_MS);
@@ -163,8 +194,9 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
   const arm = (ms: number) => {
     timer = setTimeout(() => {
       tick();
-      const left = awakeTimeLeft(options.timeoutMs ?? 0, Date.now() - started, slept);
-      if (left > 0) return arm(left);
+      const idle = slept + waited + (asking ? Date.now() - askedAt : 0);
+      const left = awakeTimeLeft(options.timeoutMs ?? 0, Date.now() - started, idle);
+      if (left > 0) return arm(asking ? Math.max(left, 1_000) : left);
       timedOut = true;
       stop();
     }, ms);
@@ -182,7 +214,19 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
   child.stdin.on('error', () => {
     // The process may exit before reading stdin (e.g. bad flags); the exit code reports it.
   });
-  child.stdin.end(options.prompt);
+  const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  if (options.onPermission) send({ type: 'user', message: { role: 'user', content: options.prompt }, parent_tool_use_id: null, session_id: '' });
+  else child.stdin.end(options.prompt);
+
+  const decide = async (message: StreamMessage) => {
+    const respond = (response: object) => send({ type: 'control_response', response: { request_id: message.request_id, ...response } });
+    const request = permissionRequest(message);
+    if (!request || !options.onPermission) return respond({ subtype: 'error', error: 'not supported' });
+    if (asking++ === 0) askedAt = Date.now();
+    const answer = await options.onPermission(request).catch((error: unknown): PermissionAnswer => ({ allow: false, reason: error instanceof Error ? error.message : String(error) }));
+    if (--asking === 0) waited += Date.now() - askedAt;
+    respond({ subtype: 'success', response: answer.allow ? { behavior: 'allow', updatedInput: request.input } : { behavior: 'deny', message: answer.reason } });
+  };
 
   const lines = createInterface({ input: child.stdout });
   lines.on('line', (line) => {
@@ -194,7 +238,12 @@ export async function runClaude(options: RunnerOptions, binary: ClaudeBinary = [
       return;
     }
     if (message.type === 'system' && message.subtype === 'init') init = parseInit(message);
-    if (message.type === 'result') result = message;
+    if (message.type === 'control_request') return void decide(message);
+    if (message.type === 'result') {
+      result = message;
+      // With the questions on, stdin stays open until there is nothing left to answer.
+      child.stdin.end();
+    }
     options.onMessage?.(message);
   });
 

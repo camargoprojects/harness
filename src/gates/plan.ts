@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, matchesGlob, normalize } from 'node:path';
 import {
+  PlanOutputLlmSchema,
   PlanOutputSchema,
   RequestSchema,
   SubtaskSchema,
@@ -103,7 +104,7 @@ export function planGate(deps: GateDeps): GateHandler {
   return async (ctx) => {
     const { run, store } = ctx;
     const request = parseArtifact(RequestSchema, store.readArtifact(run.run_id, 'request.json'), 'request.json');
-    const jsonSchema = toJsonSchema(PlanOutputSchema);
+    const jsonSchema = toJsonSchema(PlanOutputLlmSchema);
 
     const quick = run.mode === 'quick';
     let call = await callClaude(ctx, deps, {
@@ -113,6 +114,9 @@ export function planGate(deps: GateDeps): GateHandler {
       ...(quick ? { effort: 'low' as const } : {}),
     });
     if (!call.result.ok) return { ...callOutcome(call), result: 'blocked', reason: failureReason('plan', call.result) };
+
+    const reason = notAChange(call.result.structuredOutput);
+    if (reason) return { ...callOutcome(call), result: 'blocked', kind: 'not_a_change', reason };
 
     let problems = problemsOf(call.result.structuredOutput, run.worktree, deps.flavor.permissions.allow);
     if (problems.length) {
@@ -127,19 +131,29 @@ export function planGate(deps: GateDeps): GateHandler {
       });
       const outcome = callOutcome(call, first.result.costUsd, usageTokens(first.result.usage));
       if (!call.result.ok) return { ...outcome, result: 'blocked', reason: failureReason('plan', call.result) };
+      const late = notAChange(call.result.structuredOutput);
+      if (late) return { ...outcome, result: 'blocked', kind: 'not_a_change', reason: late };
       problems = problemsOf(call.result.structuredOutput, run.worktree, deps.flavor.permissions.allow);
       if (problems.length) {
         return { ...outcome, result: 'blocked', reason: `Plan still invalid after one correction:\n${problems.join('\n')}` };
       }
-      store.writeArtifact(run.run_id, 'plan.json', call.result.structuredOutput);
+      store.writeArtifact(run.run_id, 'plan.json', PlanOutputSchema.parse(call.result.structuredOutput));
       store.appendEvent(run.run_id, 'artifact.written', { name: 'plan.json' }, 'plan');
       return { ...outcome, result: 'ok', artifacts: ['plan.json'] };
     }
 
-    store.writeArtifact(run.run_id, 'plan.json', call.result.structuredOutput);
+    store.writeArtifact(run.run_id, 'plan.json', PlanOutputSchema.parse(call.result.structuredOutput));
     store.appendEvent(run.run_id, 'artifact.written', { name: 'plan.json' }, 'plan');
     return { ...callOutcome(call), result: 'ok', artifacts: ['plan.json'] };
   };
+}
+
+// The planner's reason when the request asks for nothing to change here; null for a plan. A plan that also carries
+// a reason is still a plan: the subtasks are what counts.
+function notAChange(output: unknown): string | null {
+  const answer = output as { not_a_change?: unknown; subtasks?: unknown } | undefined;
+  const reason = typeof answer?.not_a_change === 'string' ? answer.not_a_change.trim() : '';
+  return reason && !(Array.isArray(answer?.subtasks) && answer.subtasks.length) ? reason : null;
 }
 
 function problemsOf(output: unknown, worktree: string, allow: string[]): string[] {

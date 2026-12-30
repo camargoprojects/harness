@@ -2,19 +2,24 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { Finding, OrcEvent, Run } from '../src/config/schemas.js';
+import type { ConversationAction, ConversationAnswer, Finding, OrcEvent, PlanOutput, Review, Run, Verify } from '../src/config/schemas.js';
 import { parsePipeline } from '../src/maestro/pipeline.js';
 import { activity, duration, type GateBlock } from '../ui/src/lib/activity.js';
+import { checksMarkdown, docCards, fileLabel, isLongRequest, otherFiles, planMarkdown, pullRequest, reviewMarkdown, runAnswer, stepsLine, workedSeconds, type RunDocs } from '../ui/src/lib/answer.js';
 import { anchorFindings, parseDiff } from '../ui/src/lib/diff.js';
 import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls } from '../ui/src/lib/events.js';
 import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
 import { projectApprovalCommands, splitRuns, waitingLabel } from '../ui/src/lib/format.js';
-import { pauseView } from '../ui/src/lib/format.js';
+import { notAChange, pauseView } from '../ui/src/lib/format.js';
 import { approvalReason, parseProjectFile } from '../src/config/project.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
+import { actionsLine, actionsTaken, answerFile, answerNote, answerSeconds, conversationCost, conversationStatus, sourcesLine, titledSummary, ungrounded, workingLine } from '../ui/src/lib/cockpit.js';
+import type { FolderList } from '../src/server/folders.js';
+import { folderAction, nextFolder, typedPlace } from '../ui/src/lib/folders.js';
+import { codeSpans, protectGlobs } from '../ui/src/lib/markdown.js';
 import { iterationFiles, tagFindings } from '../ui/src/lib/review.js';
 import { INTENT_OPTIONS, isRepoQuestion, otherRepo, proposalCard, repoLine, repoQuestionView, runRequest } from '../ui/src/lib/intent.js';
-import { gatePath, parseRoute } from '../ui/src/lib/route.js';
+import { conversationPath, gatePath, parseRoute } from '../ui/src/lib/route.js';
 import { composition, contextLine, instructionNote, knowledgeReason, knowledgeType, lessonReason, runContexts } from '../ui/src/lib/context.js';
 import { lessonParts, scopeLabel, splitPatterns } from '../ui/src/lib/lessons.js';
 import type { ContextReport } from '../src/gates/llm.js';
@@ -685,5 +690,267 @@ describe('new request: which repository (C2, #41)', () => {
     expect(runRequest(' revisa ', proposal, 'diaconia-node')).toEqual({ prompt: 'revisa', pipeline: 'review-only', chosen: 'diaconia-node', target: 'worktree' });
     const plan = { ...proposal, pipeline: 'plan-only' as const, target: null, issue: { number: 12, title: 't', url: 'u', criteria: 2 } };
     expect(runRequest('faça a issue 12 do diaconia-node', plan, undefined, 'full')).toEqual({ prompt: 'faça a issue 12 do diaconia-node', pipeline: 'plan-only', issue: 12, mode: 'full' });
+  });
+});
+
+describe('environment: the product of the repository (C3, #46)', () => {
+  it('is a repository item that says where the product lives, never a blocker for runs', () => {
+    const broken = { name: 'produto', ok: false, detail: 'O repositório github.com/o/n aparece em dois produtos', fix: 'corrija em products/ do harness' };
+    expect(checkViews([broken])[0]).toMatchObject({ section: 'repo', blocks: '' });
+    expect(checkViews([broken])[0]?.purpose).toContain('products/<id>/product.yaml');
+    expect(checkSummary([broken]).blocking).toEqual([]);
+  });
+});
+
+describe('run view: the answer in the conversation and its documents', () => {
+  const plan: PlanOutput = {
+    summary: 'Troca o `endpoint`.',
+    acceptance_criteria: [{ id: 'AC-1', text: 'responde 200' }],
+    subtasks: [
+      { id: 'S1', goal: 'mudar a rota', files_to_change: ['src/a.ts'], context_files: [], steps: ['editar', 'testar'], acceptance: ['ok'], verify_cmd: 'npm test', do_not_touch: [] },
+    ],
+    risks: ['pode quebrar o cliente'],
+  };
+  const finding = (id: string, severity: Finding['severity'], over: Partial<Finding> = {}): Finding => ({
+    id,
+    severity,
+    rubric_id: 'R-01',
+    file: 'src/a.ts',
+    lines: [3, 4],
+    quote: 'x',
+    problem: `problema ${id}`,
+    suggested_fix: 'corrigir',
+    ...over,
+  });
+  const review = (findings: Finding[] = []): Review => ({
+    run_id: '0001',
+    iteration: 1,
+    reviewer: { model: 'm', rubric: 'node@0.1.0' },
+    criteria_coverage: [{ id: 'AC-1', status: 'covered', evidence: 'src/a.ts:3' }],
+    findings,
+  });
+  const verify: Verify = {
+    all_green: false,
+    checks: [
+      { id: 'lint', command: 'npx eslint .', status: 'pass', duration_ms: 1, failures: [] },
+      { id: 'test', command: 'npx vitest run', status: 'error', duration_ms: 1, failures: [{ message: 'vitest não encontrado' }] },
+    ],
+    tests_modified: [],
+  };
+  const run = (status: Run['status'], pipelineRef = 'feature@1', over: Partial<Run> = {}) =>
+    ({ status, pipeline: pipelineRef, current_gate: null, branch: 'orc/0001-x', ...over }) as Run;
+  const delivery = { branch: 'orc/0001-x', pr_url: 'https://github.com/o/n/pull/7' };
+
+  it('a planning run answers with what the plan says, never with a file path', () => {
+    const docs: RunDocs = { plan, delivery: { pr_url: null } };
+    expect(runAnswer(run('succeeded', 'plan-only@1'), docs)).toBe(plan.summary);
+    expect(docCards(run('succeeded', 'plan-only@1'), docs)).toEqual([{ id: 'plan', label: 'Plano', detail: '1 subtarefa · 1 critério · 1 risco' }]);
+  });
+
+  it('a code run says where the code is: the pull request, a draft or the local branch', () => {
+    expect(runAnswer(run('succeeded'), { plan, delivery })).toBe(`**O código está no PR #7**, na branch \`orc/0001-x\`.\n\n${plan.summary}`);
+    expect(runAnswer(run('succeeded'), { delivery: { ...delivery, draft: true } })).toContain('como rascunho');
+    expect(runAnswer(run('succeeded'), { delivery: { pr_url: null } })).toBe('**O código ficou na branch local `orc/0001-x`**, sem pull request.');
+  });
+
+  it('only an https pull request becomes a link', () => {
+    expect(pullRequest(delivery)).toEqual({ url: delivery.pr_url, label: 'PR #7' });
+    expect(pullRequest({ pr_url: 'javascript:alert(1)' })).toBeNull();
+    expect(pullRequest(undefined)).toBeNull();
+  });
+
+  it('a review answers with the verdict deliver wrote and the blocking findings first', () => {
+    const findings = [finding('F-1', 'nit'), finding('F-2', 'blocker')];
+    const answer = runAnswer(run('succeeded', 'review-only@1'), { report: '# Review report\n\n**Verdict: changes requested**\n', review: review(findings) });
+    expect(answer).toBe('**Precisa de mudanças.**\n\n- **BLOCKER** `src/a.ts:3` problema F-2\n- **NIT** `src/a.ts:3` problema F-1');
+    expect(runAnswer(run('succeeded', 'review-only@1'), { report: '**Verdict: pass**' })).toMatch(/^\*\*Aprovado/);
+    expect(runAnswer(run('succeeded', 'review-only@1'), { report: '**Verdict: inconclusive (some checks could not run)**' })).toMatch(/^\*\*Inconclusivo/);
+    const many = Array.from({ length: 7 }, (_, i) => finding(`F-${i + 1}`, 'minor'));
+    expect(runAnswer(run('succeeded', 'review-only@1'), { review: review(many) })).toContain('- e 2 outros achados no review');
+  });
+
+  it('has no answer while it runs, and says where it stopped otherwise', () => {
+    expect(runAnswer(run('running'), { plan })).toBeNull();
+    expect(runAnswer(run('awaiting_approval', 'feature@1', { current_gate: 'plan' }), { plan })).toContain('espera a sua aprovação');
+    expect(runAnswer(run('awaiting_approval', 'feature@1', { current_gate: 'intake' }), {})).toBeNull();
+    expect(runAnswer(run('failed', 'feature@1', { current_gate: 'execute' }), {})).toBe('**O run falhou na etapa execute.**');
+    expect(runAnswer(run('aborted'), {})).toBe('**O run foi abortado.**');
+  });
+
+  it('offers the changes first in a code run and last in a review, and leaves out an empty diff', () => {
+    const docs: RunDocs = { plan, review: review(), verify, diff: { files: 2, additions: 231, deletions: 4 } };
+    expect(docCards(run('succeeded'), docs).map((c) => [c.id, c.detail])).toEqual([
+      ['diff', '2 arquivos · +231 −4'],
+      ['review', '1 de 1 critério · 0 achados'],
+      ['checks', '1 de 2 verdes'],
+      ['plan', '1 subtarefa · 1 critério · 1 risco'],
+    ]);
+    expect(docCards(run('succeeded', 'review-only@1'), { ...docs, report: 'x' }).map((c) => c.id)).toEqual(['review', 'report', 'checks', 'plan', 'diff']);
+    expect(docCards(run('succeeded'), { plan, diff: { files: 0, additions: 0, deletions: 0 } }).map((c) => c.id)).toEqual(['plan']);
+  });
+
+  it('every other file of the run stays one click away, with a name the developer reads', () => {
+    const names = ['delivery.json', 'plan.json', 'plan.md', 'request.json', 'review-1.json', 'review.json', 'verify.json', 'review-report.md', 'novo.json'];
+    expect(otherFiles(names).map(fileLabel)).toEqual(['Entrega', 'Pedido', 'novo.json']);
+    expect([fileLabel('verify-2.json'), fileLabel('review.json')]).toEqual(['Checks 2', 'Review']);
+  });
+
+  it('counts the time the gates worked, not the hours the run waited for a person', () => {
+    const at = (seq: number, type: OrcEvent['type'], time: string, gate: NonNullable<OrcEvent['gate']>, data = {}) => ({ ...event(seq, type, data, gate), at: `2026-12-10T${time}Z` });
+    const items = activity([
+      at(1, 'gate.started', '10:00:00', 'plan'),
+      at(2, 'gate.completed', '10:01:00', 'plan', { status: 'succeeded', result: 'ok' }),
+      at(3, 'gate.started', '15:00:00', 'execute'),
+      at(4, 'gate.completed', '15:00:12', 'execute', { status: 'succeeded', result: 'ok' }),
+      at(5, 'gate.started', '15:00:12', 'retro'),
+      at(6, 'gate.completed', '15:00:12', 'retro', { status: 'skipped' }),
+    ]);
+    expect(workedSeconds(items)).toBe(72);
+    expect(stepsLine(items)).toBe('2 etapas em 1m 12s · 1 pulada');
+  });
+
+  it('folds long requests and exports the documents in pt-BR', () => {
+    expect([isLongRequest('curto'), isLongRequest('x'.repeat(421)), isLongRequest('a\n'.repeat(9))]).toEqual([false, true, true]);
+    expect(planMarkdown(plan)).toContain('## S1: mudar a rota\n\nArquivos: `src/a.ts`\n\n1. editar\n2. testar\n\nVerificação: `npm test`');
+    expect(reviewMarkdown(review())).toContain('- [x] AC-1: src/a.ts:3');
+    expect(checksMarkdown(verify)).toContain('- test: não rodou (`npx vitest run`)\n  - vitest não encontrado');
+  });
+});
+
+describe('markdown written by models', () => {
+  it('keeps the asterisks of globs as code instead of bold', () => {
+    expect(protectGlobs('Do not touch: src/**, .claude/**, ui/src/**/*.ts, *.json')).toBe('Do not touch: `src/**`, `.claude/**`, `ui/src/**/*.ts`, `*.json`');
+    expect(protectGlobs('**/*.md e dist/*')).toBe('`**/*.md` e `dist/*`');
+  });
+
+  it('leaves code, bold, lists and math alone', () => {
+    const text = '- **negrito** e *itálico*, 2 * 3\n* item\n`src/**` fica\n```\nsrc/** *.ts\n```\n**src/a.ts**';
+    expect(protectGlobs(text)).toBe(text);
+  });
+
+  it('marks only the code of a single line', () => {
+    expect(codeSpans('rode `npm test` em src/**')).toEqual([
+      { code: false, text: 'rode ' },
+      { code: true, text: 'npm test' },
+      { code: false, text: ' em src/**' },
+    ]);
+    expect(codeSpans('sem código')).toEqual([{ code: false, text: 'sem código' }]);
+  });
+});
+
+describe('conversation in the panel', () => {
+  const answer = (over: Partial<ConversationAnswer> = {}): ConversationAnswer => ({
+    role: 'assistant',
+    at: '2026-12-29T12:00:00Z',
+    ended_at: '2026-12-29T12:01:05Z',
+    status: 'done',
+    text: 'ok',
+    error: null,
+    sources: [],
+    actions: [],
+    missing: [],
+    suggestions: [],
+    changes: [],
+    model: 'm',
+    cost_usd: 0.1,
+    ...over,
+  });
+  const user = (text: string) => ({ role: 'user' as const, at: '2026-12-29T12:00:00Z', text });
+  const source = (kind: 'file' | 'search' | 'github' | 'git', ok: boolean | null, label = 'x') => ({ kind, label, ok });
+
+  it('has its own page, by number', () => {
+    expect(parseRoute(conversationPath('0004'))).toEqual({ view: 'conversation', id: '0004' });
+    expect(parseRoute('/conversations/x')).toEqual({ view: 'not_found' });
+  });
+
+  it('says what an answer consulted, counting only what was really read', () => {
+    expect(sourcesLine([source('file', true, 'a'), source('file', true, 'b'), source('github', true), source('git', false)])).toBe('Fontes: 1 consulta ao GitHub, 2 arquivos');
+    expect(sourcesLine([source('file', false)])).toBeNull();
+    expect(workingLine([])).toBe('Entendendo o pedido');
+    expect(workingLine([source('file', true), source('github', null)])).toBe('Consultando o GitHub');
+    expect(workingLine([source('file', true)])).toBe('Pensando no que encontrou');
+  });
+
+  it('flags an answer that rests on nothing, but not a follow-up of one that looked', () => {
+    const looked = answer({ sources: [source('github', true)] });
+    expect(ungrounded([user('a'), answer()], 1)).toBe(true);
+    expect(ungrounded([user('a'), answer({ sources: [source('file', false)] })], 1)).toBe(true);
+    expect(ungrounded([user('a'), looked, user('b'), answer()], 3)).toBe(false);
+    expect(ungrounded([user('a'), answer({ status: 'failed' })], 1)).toBe(false);
+  });
+
+  it('says what it is waiting for and what was done, without counting a look as an action', () => {
+    const action = (status: ConversationAction['status'], kind: ConversationAction['kind'] = 'command') => ({ id: status, kind, title: 'Commit', detail: 'git commit', always_asks: false, status });
+    expect(workingLine([], [action('done'), action('waiting')])).toBe('Esperando a sua decisão');
+    expect(workingLine([], [action('running')])).toBe('Commit');
+    expect(workingLine([], [action('done')])).toBe('Pensando no que encontrou');
+    expect(actionsLine([action('done'), action('done'), action('failed'), action('refused'), action('done', 'look')])).toBe('Ações: 2 feitas, 1 com falha, 1 não executada');
+    expect(actionsLine([action('done', 'look')])).toBeNull();
+    expect(actionsTaken([action('waiting'), action('stopped')]).map((a) => a.status)).toEqual(['stopped']);
+    expect(ungrounded([user('commita'), answer({ actions: [action('done')] })], 1)).toBe(false);
+    expect(conversationStatus({ status: 'working', waiting: true }).label).toBe('esperando a sua decisão');
+  });
+
+  it('gives one click to go on when an answer did not finish', () => {
+    const note = (over: Partial<ConversationAnswer>) => answerNote([user('compare tudo'), answer(over)], 1);
+    expect(note({})).toBeNull();
+    expect(note({ status: 'limit', error: 'chegou ao limite' })).toMatchObject({ text: 'chegou ao limite', action: { label: 'Continuar' } });
+    expect(note({ status: 'failed', error: 'caiu' })?.action).toEqual({ label: 'Tentar de novo', text: 'compare tudo' });
+    expect(note({ status: 'stopped' })?.action.text).toBe('compare tudo');
+    expect(note({ status: 'stopped', sources: [source('file', true)] })?.action.label).toBe('Continuar');
+  });
+
+  it('sums the cost, times the answer and names the file it downloads', () => {
+    expect(conversationCost({ messages: [user('a'), answer(), user('b'), answer({ cost_usd: null })] })).toBeCloseTo(0.1);
+    expect(answerSeconds(answer(), 0)).toBe(65);
+    expect([answerFile('0004', 1), answerFile('0004', 3)]).toEqual(['conversa-0004.md', 'conversa-0004-2.md']);
+  });
+
+  it('confirms a change by its title, since its request is already on the card', () => {
+    const change = { title: 'Paginação', request: 'Adicionar paginação em /users.\nCom testes.' };
+    expect(titledSummary({ summary: `Implementar numa branch nova: “${change.request}”. Plano e review.` }, change)).toBe('Implementar numa branch nova: “Paginação”. Plano e review.');
+  });
+
+  it('a run with nothing to change offers the conversation, not the buttons of a stopped plan', () => {
+    const run = { status: 'awaiting_human', current_gate: 'plan', pause: { kind: 'not_a_change', reason: 'É uma pergunta.' } } as unknown as Run;
+    expect(notAChange(run)).toBe('É uma pergunta.');
+    expect(pauseView(run)).toBeNull();
+    expect(waitingLabel(run)).toBe('não é mudança de código');
+  });
+});
+
+describe('folder dialog', () => {
+  const folder = (name: string, git = false, registered = false) => ({ name, path: `/p/${name}`, git, registered });
+  const list = (over: Partial<FolderList> = {}): FolderList => ({
+    path: '/p',
+    parent: '/',
+    home: '/Users/ana',
+    git: false,
+    registered: false,
+    folders: [folder('docs'), folder('loja', true), folder('harness', true, true)],
+    ...over,
+  });
+
+  it('takes a folder, with ~ for the home, or a GitHub link in the same field', () => {
+    expect(typedPlace(' /p/loja ', '/Users/ana')).toEqual({ open: '/p/loja' });
+    expect(typedPlace('~/projetos', '/Users/ana')).toEqual({ open: '/Users/ana/projetos' });
+    expect(typedPlace('https://github.com/a/loja', '/Users/ana')).toEqual({ clone: 'https://github.com/a/loja' });
+    expect(typedPlace('loja', '/Users/ana')).toHaveProperty('error');
+  });
+
+  it('adds the selected repository, enters a plain folder and refuses what is already there', () => {
+    expect(folderAction(list(), '/p/loja')).toEqual({ does: 'add', path: '/p/loja', label: 'Adicionar' });
+    expect(folderAction(list(), '/p/docs')).toEqual({ does: 'open', path: '/p/docs', label: 'Abrir' });
+    expect(folderAction(list(), '/p/harness')).toMatchObject({ does: 'nothing', label: 'Já adicionado' });
+    expect(folderAction(list(), null)).toMatchObject({ does: 'nothing', label: 'Adicionar' });
+    expect(folderAction(list({ git: true }), null)).toMatchObject({ does: 'add', path: '/p' });
+  });
+
+  it('moves the selection with the arrows and stops at the ends', () => {
+    expect(nextFolder(list(), null, 1)).toBe('/p/docs');
+    expect(nextFolder(list(), null, -1)).toBe('/p/harness');
+    expect(nextFolder(list(), '/p/docs', 1)).toBe('/p/loja');
+    expect(nextFolder(list(), '/p/harness', 1)).toBe('/p/harness');
+    expect(nextFolder(list({ folders: [] }), null, 1)).toBeNull();
   });
 });

@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PRODUCTS_DIR, listProducts, productOfRemote } from '../config/products.js';
 import { PROJECT_FILE, parseProjectFile, projectState, readProjectFile } from '../config/project.js';
+import { originOf } from '../config/repos.js';
 import { estimateTokens } from '../lessons/lessons.js';
 import { KNOWLEDGE_DIR, knowledgeCatalog } from '../knowledge/knowledge.js';
 
@@ -87,13 +89,15 @@ function checkNode(nodeVersion: string): CheckResult {
   };
 }
 
-export async function runChecks(run: RunCommand, nodeVersion: string, repo?: string): Promise<CheckResult[]> {
+// With a repository, its checks too; with the harness checkout as well, the product the repository belongs to.
+export async function runChecks(run: RunCommand, nodeVersion: string, repo?: string, harnessRoot?: string): Promise<CheckResult[]> {
   return [
     checkNode(nodeVersion),
     await checkClaude(run),
     await checkGh(run),
     await checkGitleaks(run),
     ...(repo ? [checkClaudeMd(repo), checkProjectFile(repo), ...checkKnowledge(repo)] : []),
+    ...(repo && harnessRoot ? [checkProduct(repo, harnessRoot)] : []),
   ];
 }
 
@@ -144,6 +148,21 @@ export function checkKnowledge(repo: string): CheckResult[] {
   const [first] = summary.problems;
   const more = summary.problems.length > 1 ? ` (e mais ${summary.problems.length - 1})` : '';
   return [{ name: 'conhecimento', ok: false, detail: `${counts}; ignorado: ${first!.path}: ${first!.reason}${more}`.slice(0, 240), fix: `corrija em ${KNOWLEDGE_DIR}` }];
+}
+
+// Informational: the product whose products/<id>/product.yaml lists the repository's remote. Broken product
+// files fail, since every request reads them.
+export function checkProduct(repo: string, harnessRoot: string): CheckResult {
+  let products;
+  try {
+    products = listProducts(harnessRoot);
+  } catch (error) {
+    const message = error instanceof Error ? error.message.replace(/\s*\n\s*/g, ' ') : String(error);
+    return { name: 'produto', ok: false, detail: message.slice(0, 240), fix: `corrija em ${PRODUCTS_DIR}/ do harness` };
+  }
+  const remote = originOf(repo);
+  const product = remote ? productOfRemote(products, remote) : undefined;
+  return { name: 'produto', ok: true, detail: product ? `${product.name} (${PRODUCTS_DIR}/${product.id})` : 'sem produto' };
 }
 
 export function formatReport(results: CheckResult[]): string {
