@@ -9,6 +9,7 @@ import { isRepoQuestion, runRequest } from '../lib/intent';
 import { runPath } from '../lib/route';
 import { Markdown } from './Markdown';
 import { ProposalCard } from './ProposalCard';
+import { StartedRun } from './StartedRun';
 
 // A change the answer leads to. Opening it only reads git; the run starts when the developer confirms.
 export function ChangeCard({ change, from }: { change: ConversationAnswer['changes'][number]; from: NonNullable<NewRun['from']> }) {
@@ -61,6 +62,7 @@ export function ChangeCard({ change, from }: { change: ConversationAnswer['chang
             )
           )}
         </div>
+        {change.run_id && <StartedRun key={change.run_id} id={change.run_id} />}
         <details className="mt-2 text-[13px] text-fg-muted">
           <summary className="cursor-pointer hover:text-fg">Ver o pedido completo</summary>
           <Markdown className="mt-2">{change.request}</Markdown>

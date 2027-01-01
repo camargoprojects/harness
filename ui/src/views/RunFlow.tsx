@@ -1,4 +1,5 @@
-import { Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
+import { useEffect, useRef, useState } from 'react';
+import { Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps, type ReactFlowInstance } from '@xyflow/react';
 import type { OrcEvent } from '../../../src/config/schemas.js';
 import type { Pipeline } from '../../../src/maestro/pipeline.js';
 import type { RunView } from '../api';
@@ -46,6 +47,10 @@ function Pill({ data }: NodeProps<Node<PillData>>) {
 }
 
 const nodeTypes = { pill: Pill };
+// The size of a Pill (h-8, w-[82px]). Every update builds the nodes again, and without it React Flow drops what it
+// measured and hides them until it measures once more, which it sometimes never does.
+const PILL = { width: 82, height: 32 };
+const FIT = { padding: 0.04, maxZoom: 1 };
 
 function toEdge(e: MiniEdge, colors: (typeof GRAPH_COLORS)['dark'], animate: boolean): Edge {
   const color = e.state === 'live' ? colors.live : e.state === 'done' ? (e.loop ? colors.loop : colors.done) : colors.idle;
@@ -65,9 +70,18 @@ function toEdge(e: MiniEdge, colors: (typeof GRAPH_COLORS)['dark'], animate: boo
   };
 }
 
-// The run at a glance, left to right; the full picture is in the Grafo tab.
-export function RunFlow({ pipeline, run, events, onOpen }: { pipeline: Pipeline; run: RunView; events: OrcEvent[]; onOpen: () => void }) {
+// The run at a glance, left to right; the full picture is in the Grafo tab, which onOpen shows where there is one.
+export function RunFlow({ pipeline, run, events, onOpen }: { pipeline: Pipeline; run: RunView; events: OrcEvent[]; onOpen?: () => void }) {
   const theme = useTheme();
+  const box = useRef<HTMLDivElement>(null);
+  const [flow, setFlow] = useState<ReactFlowInstance<Node<PillData>>>();
+  // React Flow fits once; the strip gets narrower when a document opens beside it.
+  useEffect(() => {
+    if (!flow || !box.current) return;
+    const observer = new ResizeObserver(() => void flow.fitView(FIT));
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [flow]);
   const { nodes, edges, done, total } = miniGraph(pipeline, run, events);
   const sideRan = nodes.some((n) => n.y > 0 && run.gates[n.id]);
   const rfNodes: Node<PillData>[] = nodes
@@ -76,6 +90,7 @@ export function RunFlow({ pipeline, run, events, onOpen }: { pipeline: Pipeline;
       id: n.id,
       type: 'pill',
       position: { x: n.x, y: n.y },
+      measured: PILL,
       data: {
         label: n.id,
         status: run.gates[n.id]?.status ?? 'pending',
@@ -95,18 +110,21 @@ export function RunFlow({ pipeline, run, events, onOpen }: { pipeline: Pipeline;
         <div className="h-1 w-28 rounded-full bg-raised">
           <div className="h-1 rounded-full bg-gradient-to-r from-good to-accent" style={{ width: `${pct}%` }} />
         </div>
-        <button onClick={onOpen} className="ml-auto text-fg-muted hover:text-fg">
-          ↗ Abrir grafo
-        </button>
+        {onOpen && (
+          <button onClick={onOpen} className="ml-auto text-fg-muted hover:text-fg">
+            ↗ Abrir grafo
+          </button>
+        )}
       </div>
-      <div className={sideRan ? 'h-[108px]' : 'h-[52px]'}>
+      <div ref={box} className={`mx-3 ${sideRan ? 'h-[108px]' : 'h-[52px]'}`}>
         <ReactFlow
           nodes={rfNodes}
           edges={edges.filter((e) => shown.has(e.source) && shown.has(e.target)).map((e) => toEdge(e, GRAPH_COLORS[theme], true))}
           nodeTypes={nodeTypes}
           forceColorMode={theme}
           fitView
-          fitViewOptions={{ padding: 0.04, maxZoom: 1 }}
+          fitViewOptions={FIT}
+          onInit={setFlow}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable={false}

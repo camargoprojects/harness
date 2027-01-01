@@ -595,6 +595,8 @@ export const ConversationSchema = z.object({
   updated_at: isoDate,
   // The Claude Code session that holds the context, resumed by the next message.
   session_id: nonEmpty.nullable(),
+  // What that session had cost by its last answer; each message's own cost is the difference.
+  session_cost_usd: z.number().nonnegative().default(0),
   messages: z.array(ConversationMessageSchema).min(1),
 });
 export type Conversation = z.infer<typeof ConversationSchema>;

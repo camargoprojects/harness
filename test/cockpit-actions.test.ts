@@ -231,3 +231,44 @@ describe('deciding in the panel', () => {
     await until(async () => !(await view(id)).active);
   });
 });
+
+describe('a conversation that goes on', () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'orc-goes-on-'));
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  // Claude Code reports, for a resumed session, the total since it began.
+  const talk = async (totals: (number | null)[]) => {
+    const seen: RunnerOptions[] = [];
+    const claude: TurnDeps['claude'] = async (options) => {
+      const total = totals[seen.length] ?? null;
+      seen.push(options);
+      const result = await acting()(options);
+      return total === null ? { ...result, ok: false, subtype: 'aborted', aborted: true, costUsd: 0 } : { ...result, costUsd: total };
+    };
+    const deps: TurnDeps = { home, harnessRoot: root, config: ConfigSchema.parse({}), personalSkills: [], claude, conversations: new ConversationStore(home), now: () => new Date() };
+    let conversation = deps.conversations.create('oi');
+    for (const index of totals.keys()) {
+      conversation = openTurn(deps, conversation, index ? 'e agora?' : undefined);
+      conversation = await runTurn(deps, conversation.id);
+    }
+    return { seen, costs: conversation.messages.flatMap((m) => (m.role === 'assistant' ? [m.cost_usd] : [])) };
+  };
+
+  it('sends the current instructions on every message, not those of the first one', async () => {
+    const { seen } = await talk([0.4, 0.5]);
+    expect(seen[1]?.resume).toBe('s1');
+    for (const options of seen) expect(buildArgs(options).join(' ')).toContain('--system-prompt-snapshot off');
+    expect(buildArgs({ cwd: '/', prompt: 'x', model: 'm', maxBudgetUsd: 1, resume: 's1' })).not.toContain('--system-prompt-snapshot');
+  });
+
+  it('charges each message only its own cost, and a stopped one to the next', async () => {
+    const { costs } = await talk([0.4, 0.5, null, 0.9]);
+    expect(costs[0]).toBeCloseTo(0.4);
+    expect(costs[1]).toBeCloseTo(0.1);
+    expect(costs[2]).toBeNull();
+    expect(costs[3]).toBeCloseTo(0.4);
+  });
+});

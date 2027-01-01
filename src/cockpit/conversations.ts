@@ -65,7 +65,7 @@ export class ConversationStore {
   create(text: string): Conversation {
     const id = String(Math.max(0, ...this.ids().map(Number)) + 1).padStart(4, '0');
     const at = this.now().toISOString();
-    return this.save({ id, title: titleOf(text), created_at: at, updated_at: at, session_id: null, messages: [{ role: 'user', at, text }] });
+    return this.save({ id, title: titleOf(text), created_at: at, updated_at: at, session_id: null, session_cost_usd: 0, messages: [{ role: 'user', at, text }] });
   }
 
   // The run a suggested change became, so the conversation links to it. False when there is no such change.

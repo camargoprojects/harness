@@ -163,10 +163,11 @@ export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal, 
     change(answer, current);
     return conversations.save(current);
   };
-  const close = (change: Partial<ConversationAnswer>, session?: string) =>
+  const close = (change: Partial<ConversationAnswer>, session?: { id: string | undefined; costUsd: number | undefined }) =>
     update((answer, conversation) => {
       Object.assign(answer, change, { ended_at: deps.now().toISOString(), actions: settled(answer.actions) });
-      if (session) conversation.session_id = session;
+      if (session?.id) conversation.session_id = session.id;
+      if (session?.costUsd !== undefined) conversation.session_cost_usd = session.costUsd;
     });
 
   try {
@@ -232,15 +233,20 @@ export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal, 
         watch,
       );
 
+    // The session's cost before this message: Claude Code reports the total since the session began.
+    let before = conversation.session_id ? conversation.session_cost_usd : 0;
     let call = await ask(conversation.session_id ? text : `${transcript(asked)}${text}`, conversation.session_id ?? undefined);
     if (conversation.session_id && call.result.errors.some((error) => /No conversation found/i.test(error))) {
+      before = 0;
       call = await ask(`${transcript(asked)}${text}`);
     }
     const { result, model } = call;
     const answered = readAnswer(result, repos);
     // Without a result line the session was cut before it reported what it spent.
     const measured = !['aborted', 'timeout', 'no_result'].includes(result.subtype);
-    return close({ ...answered, ...ending(result, answered, deps.config.budget.message_usd), model, cost_usd: measured ? result.costUsd : null }, result.sessionId);
+    const total = measured ? result.costUsd : undefined;
+    const cost_usd = total === undefined ? null : total >= before ? total - before : total;
+    return close({ ...answered, ...ending(result, answered, deps.config.budget.message_usd), model, cost_usd }, { id: result.sessionId, costUsd: total });
   } catch (error) {
     return close({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
   }
