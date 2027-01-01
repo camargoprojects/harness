@@ -47,6 +47,14 @@ function readProgress(ctx: GateContext): Progress {
   }
 }
 
+// The title is the first sentence; the whole goal goes to the body.
+export function commitMessage(id: string, goal: string): string {
+  const firstSentence = goal.trim().split(/(?<=\.)\s/)[0];
+  const title = `${id}: ${firstSentence}`;
+  const short = title.length > 72 ? `${title.slice(0, 69)}...` : title;
+  return `${short}\n\n${goal.trim()}`;
+}
+
 // Runs the plan's subtasks in one continuing session (--resume), committing after each one.
 export function executeGate(deps: GateDeps): GateHandler {
   return async (ctx) => {
@@ -116,7 +124,7 @@ export function executeGate(deps: GateDeps): GateHandler {
         continue;
       }
 
-      const sha = commitAll(run.worktree, `${subtask.id}: ${subtask.goal}`, deps.gitAuthor);
+      const sha = commitAll(run.worktree, commitMessage(subtask.id, subtask.goal), deps.gitAuthor);
       progress.subtasks[subtask.id] = { status: 'done', sha, summary: output.data.summary };
       store.writeArtifact(run.run_id, PROGRESS, progress);
       store.appendEvent(run.run_id, 'artifact.written', { name: PROGRESS, subtask: subtask.id, sha }, 'execute');
