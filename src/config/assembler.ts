@@ -226,7 +226,7 @@ export function assembleGate(spec: GateSpec, ctx: AssemblerContext): AssembledGa
 export interface CockpitSpec {
   cwd: string;
   prompt: string;
-  // Where to look, written by code; it goes with the agent prompt so a resumed session always has the current one.
+  // Where to look, written by code; it goes with the agent prompt, sent again on every message.
   sources: string;
   // The folders the file tools read without asking, besides cwd.
   readDirs: string[];
@@ -254,6 +254,8 @@ export function assembleCockpit(spec: CockpitSpec, ctx: Omit<AssemblerContext, '
       model: ctx.config.cockpit_model,
       maxBudgetUsd: ctx.config.budget.message_usd,
       appendSystemPrompt: `${agentPrompt(ctx.harnessRoot, 'cockpit')}\n\n${spec.sources}`,
+      // A conversation outlives a repository added meanwhile and an update of the harness.
+      freshSystemPrompt: true,
       tools,
       allowedTools: [...serverTools, 'WebSearch'],
       disallowedTools: SECRET_FILES.map((glob) => `Read(//**/${glob})`),

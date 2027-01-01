@@ -112,7 +112,7 @@ export function RunView({ id }: { id: string }) {
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex max-w-[680px] flex-col gap-4 px-6 py-7">
               {prompt && <Request prompt={prompt} />}
-              {live && pipeline && <RunFlow pipeline={pipeline} run={run} events={events} onOpen={() => open('graph')} />}
+              {pipeline && <RunFlow pipeline={pipeline} run={run} events={events} onOpen={() => open('graph')} />}
               {live ? (
                 <RunSteps items={items} run={run} onContext={openContext} />
               ) : (

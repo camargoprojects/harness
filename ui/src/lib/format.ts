@@ -15,6 +15,9 @@ export const STATUS_LABEL: Record<Run['status'], string> = {
 
 export type Tone = 'neutral' | 'active' | 'waiting' | 'good' | 'bad';
 
+// Nothing more happens in it, unless the developer resumes it.
+export const runEnded = (status: Run['status']): boolean => ['succeeded', 'failed', 'aborted'].includes(status);
+
 export function runTone(status: Run['status']): Tone {
   if (status === 'running' || status === 'queued') return 'active';
   if (status === 'awaiting_approval' || status === 'awaiting_human') return 'waiting';

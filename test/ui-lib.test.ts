@@ -10,7 +10,7 @@ import { anchorFindings, parseDiff } from '../ui/src/lib/diff.js';
 import { artifactsForGate, describeEvent, lessonsLoaded, mergeEvents, toolCalls } from '../ui/src/lib/events.js';
 import { gateTone, money, runTone, shortModel, usd } from '../ui/src/lib/format.js';
 import { projectApprovalCommands, splitRuns, waitingLabel } from '../ui/src/lib/format.js';
-import { notAChange, pauseView } from '../ui/src/lib/format.js';
+import { notAChange, pauseView, runEnded } from '../ui/src/lib/format.js';
 import { approvalReason, parseProjectFile } from '../src/config/project.js';
 import { COLUMN_WIDTH, FLOW_ROW, FLOW_SIDE_X, MINI_COL, MINI_ROW, flowGraph, miniGraph, pipelineGraph, traversals } from '../ui/src/lib/graph.js';
 import { actionsLine, actionsTaken, answerFile, answerNote, answerSeconds, conversationCost, conversationStatus, sourcesLine, titledSummary, ungrounded, workingLine } from '../ui/src/lib/cockpit.js';
@@ -952,5 +952,12 @@ describe('folder dialog', () => {
     expect(nextFolder(list(), '/p/docs', 1)).toBe('/p/loja');
     expect(nextFolder(list(), '/p/harness', 1)).toBe('/p/harness');
     expect(nextFolder(list({ folders: [] }), null, 1)).toBeNull();
+  });
+});
+
+describe('run followed from its conversation', () => {
+  it('is followed while something can still happen, a pause included', () => {
+    expect((['queued', 'running', 'awaiting_approval', 'awaiting_human'] as const).some(runEnded)).toBe(false);
+    expect((['succeeded', 'failed', 'aborted'] as const).every(runEnded)).toBe(true);
   });
 });

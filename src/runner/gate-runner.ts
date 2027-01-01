@@ -9,6 +9,8 @@ export interface RunnerOptions {
   appendSystemPrompt?: string;
   jsonSchema?: object;
   resume?: string;
+  // A resumed session otherwise keeps the system prompt of its first request, whatever this one passes.
+  freshSystemPrompt?: boolean;
   tools?: string[];
   allowedTools?: string[];
   disallowedTools?: string[];
@@ -58,6 +60,7 @@ export interface RunnerResult {
   ok: boolean;
   subtype: string;
   sessionId?: string;
+  // As Claude Code reports it: on a resumed session, the total since the session began.
   costUsd: number;
   numTurns: number;
   durationMs: number;
@@ -113,6 +116,7 @@ export function buildArgs(options: RunnerOptions): string[] {
     args.push('--json-schema', JSON.stringify(schema));
   }
   if (options.resume) args.push('--resume', options.resume);
+  if (options.freshSystemPrompt) args.push('--system-prompt-snapshot', 'off');
   if (options.effort) args.push('--effort', options.effort);
   if (options.advisor) args.push('--advisor', options.advisor);
   return args;
