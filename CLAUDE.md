@@ -65,8 +65,8 @@ Also: subprocesses use `execFile`/`execFileSync`/`spawn` with argv arrays, never
 Cockpit: a Claude Code session in the harness takes any request through the `harness` skill
 (`plugins/orchestrator/`, never loaded in gate sessions); the panel does it through `src/cockpit`.
 Investigating is free: any request, a plan of anything included, is answered by reading whatever it needs
-(code, GitHub, git, runs). Doing has no list either: in the panel each command, file change or page runs only
-after the developer allows it on screen (`src/cockpit/actions.ts`). A run (evidence of its repository, `orc ask`,
+(code, GitHub, git, runs). Doing has no list either: in the panel the request is the permission, and each
+command, file change or page runs at once and is listed (`src/cockpit/actions.ts`). A run (evidence of its repository, `orc ask`,
 `orc repos resolve`, and their confirmation) is for a change that deserves a plan, tests and a review. In a
 Claude Code session a hook denies edits in the other registered repositories.
 

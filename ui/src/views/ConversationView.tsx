@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationAnswer, ConversationMessage, ConversationSource } from '../../../src/config/schemas.js';
-import type { ActionDecision } from '../../../src/server/conversations.js';
 import { api } from '../api';
 import { Button, Dot, Empty, ErrorNote } from '../components';
 import { usePolling } from '../hooks';
 import { clock } from '../lib/answer';
 import { actionsLine, actionsTaken, answerFile, answerNote, answerSeconds, conversationCost, sourcesLine, ungrounded, workingLine } from '../lib/cockpit';
 import { money, shortModel, TONE_TEXT } from '../lib/format';
-import { ActionCard, ActionList } from './ActionCard';
+import { ActionList } from './ActionList';
 import { ChangeCard } from './ChangeCard';
 import { Composer } from './Composer';
 import { download } from './DocPanel';
@@ -31,41 +30,36 @@ function SourceList({ sources }: { sources: ConversationSource[] }) {
 }
 
 // The seconds tick here so the rest of the conversation does not render every second.
-function Working({ answer, onDecide }: { answer: ConversationAnswer; onDecide: (action: string, decision: ActionDecision) => Promise<void> }) {
+function Working({ answer }: { answer: ConversationAnswer }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const waiting = answer.actions.filter((a) => a.status === 'waiting');
   const taken = actionsTaken(answer.actions);
   return (
     <div className="space-y-2">
       <p role="status" className="flex items-center gap-2 text-[14px] text-fg-muted">
-        <Dot tone={waiting.length ? 'waiting' : 'active'} pulse /> {workingLine(answer.sources, answer.actions)}
+        <Dot tone="active" pulse /> {workingLine(answer.sources, answer.actions)}
         <span className="font-mono text-[12px] text-fg-subtle">{clock(answerSeconds(answer, now))}</span>
       </p>
-      {answer.sources.length > 0 && !waiting.length && <SourceList sources={answer.sources.slice(-LIVE_SOURCES)} />}
+      {answer.sources.length > 0 && <SourceList sources={answer.sources.slice(-LIVE_SOURCES)} />}
       {taken.length > 0 && <ActionList actions={taken} />}
-      {waiting.map((action) => (
-        <ActionCard key={action.id} action={action} onDecide={(decision) => onDecide(action.id, decision)} />
-      ))}
     </div>
   );
 }
 
-function Answer({ id, messages, index, last, onSay, onDecide }: {
+function Answer({ id, messages, index, last, onSay }: {
   id: string;
   messages: ConversationMessage[];
   index: number;
   last: boolean;
   onSay: (text: string) => Promise<void>;
-  onDecide: (action: string, decision: ActionDecision) => Promise<void>;
 }) {
   const answer = messages[index] as ConversationAnswer;
   const [error, setError] = useState<string>();
   const [copied, setCopied] = useState(false);
-  if (answer.status === 'working') return <Working answer={answer} onDecide={onDecide} />;
+  if (answer.status === 'working') return <Working answer={answer} />;
   const say = (text: string) => {
     setError(undefined);
     onSay(text).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
@@ -176,10 +170,6 @@ export function ConversationView({ id }: { id: string }) {
     await api.say(id, text);
     await reload();
   };
-  const decide = async (action: string, decision: ActionDecision) => {
-    await api.decide(id, action, decision);
-    await reload();
-  };
   const stop = () => void api.stopAnswer(id).then(reload, reload);
 
   return (
@@ -196,7 +186,7 @@ export function ConversationView({ id }: { id: string }) {
                 <Request prompt={message.text} />
               </div>
             ) : (
-              <Answer key={index} id={id} messages={messages} index={index} last={index === messages.length - 1} onSay={say} onDecide={decide} />
+              <Answer key={index} id={id} messages={messages} index={index} last={index === messages.length - 1} onSay={say} />
             ),
           )}
         </div>

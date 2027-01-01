@@ -3,7 +3,7 @@ import type { PipelineId, Proposal, RepoQuestion } from '../../src/cli/intent.js
 import type { GateId, OrcEvent, RepoEntry, ReviewTarget, Run } from '../../src/config/schemas.js';
 import type { Pipeline } from '../../src/maestro/pipeline.js';
 import type { LessonView } from '../../src/server/app.js';
-import type { ActionDecision, ConversationSummary, ConversationView } from '../../src/server/conversations.js';
+import type { ConversationSummary, ConversationView } from '../../src/server/conversations.js';
 import type { CostSummary } from '../../src/server/costs.js';
 import type { FolderList } from '../../src/server/folders.js';
 
@@ -94,8 +94,6 @@ export const api = {
   conversation: (id: string) => request<ConversationView>(`/api/conversations/${id}`),
   ask: (text: string) => request<ConversationView>('/api/conversations', { method: 'POST', body: JSON.stringify({ text }) }),
   say: (id: string, text: string) => request<ConversationView>(`/api/conversations/${id}/messages`, { method: 'POST', body: JSON.stringify({ text }) }),
-  decide: (id: string, action: string, decision: ActionDecision) =>
-    request<ConversationView>(`/api/conversations/${id}/actions/${encodeURIComponent(action)}`, { method: 'POST', body: JSON.stringify({ decision }) }),
   stopAnswer: (id: string) => request<ConversationView>(`/api/conversations/${id}/abort`, { method: 'POST', body: '{}' }),
   create: (body: NewRun) => request<RunView>('/api/runs', { method: 'POST', body: JSON.stringify(body) }),
   act: (id: string, action: 'approve' | 'reject' | 'guide' | 'draft' | 'resume' | 'abort', body: object = {}) =>

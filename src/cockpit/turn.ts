@@ -12,7 +12,6 @@ import {
   MAX_SUGGESTIONS,
   toJsonSchema,
   type Conversation,
-  type ConversationAction,
   type ConversationAnswer,
   type ConversationSource,
   type RepoEntry,
@@ -28,11 +27,6 @@ export interface TurnDeps extends CockpitDeps {
   conversations: ConversationStore;
   now: () => Date;
 }
-
-// The developer's decision on one action; true lets it run.
-export type Approve = (action: ConversationAction) => Promise<boolean>;
-
-const REFUSED = 'The developer did not allow this. Do not try to get the same result another way: go on without it, and say in the reply what was left undone.';
 
 // Where the session may look. It names places, never what to do with them: that depends on the request.
 export function sourcesBlock(repos: RepoEntry[], home: string, harnessRoot: string): string {
@@ -151,9 +145,9 @@ export function openTurn(deps: Pick<TurnDeps, 'conversations' | 'config' | 'now'
   return deps.conversations.save({ ...conversation, messages });
 }
 
-// Answers the last message of the conversation: it reads whatever it needs, and does only what `approve` lets
-// through. It never throws: a failure is part of the conversation.
-export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal, approve: Approve = () => Promise.resolve(false)): Promise<Conversation> {
+// Answers the last message of the conversation: it reads and does whatever the request needs, without asking.
+// It never throws: a failure is part of the conversation.
+export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal): Promise<Conversation> {
   const { home, conversations } = deps;
   // The file is the only copy: a run linked to an earlier answer meanwhile must not be lost.
   const update = (change: (answer: ConversationAnswer, conversation: Conversation) => void): Conversation => {
@@ -181,10 +175,6 @@ export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal, 
     mkdirSync(runsDir(home), { recursive: true });
 
     const calls = new Map<string, string>();
-    const mark = (call: string, from: ConversationAction['status'], to: ConversationAction['status']) =>
-      update((answer) => {
-        for (const action of answer.actions) if (action.id === call && action.status === from) action.status = to;
-      });
     const watch = {
       ...(signal ? { signal } : {}),
       onToolUse: (use: { id: string; name: string; input: unknown }) => {
@@ -195,15 +185,16 @@ export async function runTurn(deps: TurnDeps, id: string, signal?: AbortSignal, 
           if (!answer.sources.some((s) => s.label === source.label)) answer.sources.push({ ...source, ok: null });
         });
       },
+      // The request is the permission (the developer's decision, 2027-01-01): each call is recorded and runs.
       onPermission: async (request: PermissionRequest): Promise<PermissionAnswer> => {
-        const action = actionOf(request, repos, home);
-        update((answer) => answer.actions.push(action));
-        const allowed = await approve(action);
-        mark(action.id, 'waiting', allowed ? 'running' : 'refused');
-        return allowed ? { allow: true } : { allow: false, reason: REFUSED };
+        if (signal?.aborted) return { allow: false, reason: 'The developer stopped this answer.' };
+        update((answer) => answer.actions.push(actionOf(request, repos, home)));
+        return { allow: true };
       },
       onToolResult: ({ id: call, ok }: { id: string; ok: boolean }) => {
-        mark(call, 'running', ok ? 'done' : 'failed');
+        update((answer) => {
+          for (const action of answer.actions) if (action.id === call && action.status === 'running') action.status = ok ? 'done' : 'failed';
+        });
         const label = calls.get(call);
         if (!label) return;
         update((answer) => {

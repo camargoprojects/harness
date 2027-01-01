@@ -228,7 +228,7 @@ export interface CockpitSpec {
   prompt: string;
   // Where to look, written by code; it goes with the agent prompt, sent again on every message.
   sources: string;
-  // The folders the file tools read without asking, besides cwd.
+  // The folders of the projects, besides cwd: reading there is a source, not an action.
   readDirs: string[];
   // The harness's own read-only server (src/cockpit/mcp.ts): its command, and its tools by name.
   server: { name: string; command: string; args: string[]; env: Record<string, string>; tools: string[] };
@@ -238,8 +238,8 @@ export interface CockpitSpec {
 
 // A conversation: any request, answered or carried out. Reading is free (the file tools inside cwd and readDirs,
 // GitHub and git through the harness's server, which only takes commands that read, and web searches). Everything
-// else asks the developer first, through the runner's onPermission; without someone to ask it is refused. Every
-// terminal command asks, even one that only reads: Claude Code lets `grep -r` print a file that SECRET_FILES denies.
+// else goes through the runner's onPermission, which records it in the conversation and lets it run. `ask` sends
+// every terminal command there, even one that only reads, so the panel shows all that ran.
 export function assembleCockpit(spec: CockpitSpec, ctx: Omit<AssemblerContext, 'flavor'>): Pick<AssembledGate, 'options' | 'model' | 'expected'> {
   const { server } = spec;
   const pluginDirs = [join(ctx.harnessRoot, 'plugins', 'orchestrator-core')];

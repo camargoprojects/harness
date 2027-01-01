@@ -171,13 +171,9 @@
                     "detail": {
                       "type": "string"
                     },
-                    "always_asks": {
-                      "type": "boolean"
-                    },
                     "status": {
                       "type": "string",
                       "enum": [
-                        "waiting",
                         "running",
                         "done",
                         "failed",
@@ -192,7 +188,6 @@
                     "kind",
                     "title",
                     "detail",
-                    "always_asks",
                     "status"
                   ]
                 }

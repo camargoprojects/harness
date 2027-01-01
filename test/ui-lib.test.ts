@@ -879,16 +879,15 @@ describe('conversation in the panel', () => {
     expect(ungrounded([user('a'), answer({ status: 'failed' })], 1)).toBe(false);
   });
 
-  it('says what it is waiting for and what was done, without counting a look as an action', () => {
-    const action = (status: ConversationAction['status'], kind: ConversationAction['kind'] = 'command') => ({ id: status, kind, title: 'Commit', detail: 'git commit', always_asks: false, status });
-    expect(workingLine([], [action('done'), action('waiting')])).toBe('Esperando a sua decisão');
+  it('says what is running and what was done, without counting a look as an action', () => {
+    const action = (status: ConversationAction['status'], kind: ConversationAction['kind'] = 'command') => ({ id: status, kind, title: 'Commit', detail: 'git commit', status });
     expect(workingLine([], [action('running')])).toBe('Commit');
     expect(workingLine([], [action('done')])).toBe('Pensando no que encontrou');
     expect(actionsLine([action('done'), action('done'), action('failed'), action('refused'), action('done', 'look')])).toBe('Ações: 2 feitas, 1 com falha, 1 não executada');
     expect(actionsLine([action('done', 'look')])).toBeNull();
-    expect(actionsTaken([action('waiting'), action('stopped')]).map((a) => a.status)).toEqual(['stopped']);
+    expect(actionsTaken([action('running', 'look'), action('stopped')]).map((a) => a.status)).toEqual(['stopped']);
     expect(ungrounded([user('commita'), answer({ actions: [action('done')] })], 1)).toBe(false);
-    expect(conversationStatus({ status: 'working', waiting: true }).label).toBe('esperando a sua decisão');
+    expect(conversationStatus({ status: 'working' }).label).toBe('respondendo');
   });
 
   it('gives one click to go on when an answer did not finish', () => {

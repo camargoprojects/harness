@@ -547,7 +547,7 @@ export const ConversationSourceSchema = z.object({
 });
 export type ConversationSource = z.infer<typeof ConversationSourceSchema>;
 
-// Something the answer does beyond reading the projects. It waits for the developer before it runs.
+// Something the answer does beyond reading the projects. It runs at once and is recorded here.
 export const ConversationActionSchema = z.object({
   // The tool call it stands for.
   id: nonEmpty,
@@ -556,10 +556,8 @@ export const ConversationActionSchema = z.object({
   title: nonEmpty,
   // Exactly what runs: the command, the lines that change, the address.
   detail: z.string(),
-  // Leaves the machine or cannot be undone: asked even after "allow everything until it finishes".
-  always_asks: z.boolean(),
-  // refused: the developer said no. skipped: the answer ended before a decision. stopped: cut while running.
-  status: z.enum(['waiting', 'running', 'done', 'failed', 'refused', 'skipped', 'stopped']),
+  // stopped: cut while running. refused and skipped: only in conversations from when each action waited for a click.
+  status: z.enum(['running', 'done', 'failed', 'refused', 'skipped', 'stopped']),
 });
 export type ConversationAction = z.infer<typeof ConversationActionSchema>;
 

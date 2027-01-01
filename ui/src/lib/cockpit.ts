@@ -33,7 +33,6 @@ export function sourcesLine(sources: ConversationSource[]): string | null {
 
 // What the answer in progress is doing right now.
 export function workingLine(sources: ConversationSource[], actions: ConversationAction[] = []): string {
-  if (actions.some((a) => a.status === 'waiting')) return 'Esperando a sua decisão';
   const running = actions.findLast((a) => a.status === 'running' && a.kind !== 'look');
   if (running) return running.title;
   const current = sources.findLast((s) => s.ok === null);
@@ -42,7 +41,6 @@ export function workingLine(sources: ConversationSource[], actions: Conversation
 }
 
 const ACTION_STATUS: Record<ConversationAction['status'], { tone: Tone; label: string }> = {
-  waiting: { tone: 'waiting', label: 'esperando você' },
   running: { tone: 'active', label: 'rodando' },
   done: { tone: 'good', label: 'feito' },
   failed: { tone: 'bad', label: 'falhou' },
@@ -53,7 +51,7 @@ const ACTION_STATUS: Record<ConversationAction['status'], { tone: Tone; label: s
 export const actionStatus = (status: ConversationAction['status']) => ACTION_STATUS[status];
 
 // What the answer did or tried to do. A look outside the repositories is already among the sources.
-export const actionsTaken = (actions: ConversationAction[]) => actions.filter((a) => a.kind !== 'look' && a.status !== 'waiting');
+export const actionsTaken = (actions: ConversationAction[]) => actions.filter((a) => a.kind !== 'look');
 
 // "Ações: 2 feitas, 1 com falha"; null when the answer only read.
 export function actionsLine(actions: ConversationAction[]): string | null {
@@ -112,8 +110,7 @@ const STATUS: Record<ConversationSummary['status'], { tone: Tone; label: string 
   stopped: { tone: 'neutral', label: 'interrompida' },
   failed: { tone: 'bad', label: 'falhou' },
 };
-export const conversationStatus = ({ status, waiting }: Pick<ConversationSummary, 'status' | 'waiting'>) =>
-  waiting ? { tone: 'waiting' as const, label: 'esperando a sua decisão' } : STATUS[status];
+export const conversationStatus = ({ status }: Pick<ConversationSummary, 'status'>) => STATUS[status];
 
 export const answerSeconds = (answer: Pick<ConversationAnswer, 'at' | 'ended_at'>, now: number): number =>
   Math.max(0, Math.round(((answer.ended_at ? Date.parse(answer.ended_at) : now) - Date.parse(answer.at)) / 1000));
